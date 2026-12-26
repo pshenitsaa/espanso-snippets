@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Espanso Snippets">
+  <rect width="1024" height="1024" fill="none"/>
+  <circle cx="512" cy="512" r="430" fill="#F5C542"/>
+  <g fill="#fff">
+    <rect x="168" y="468" width="168" height="36" rx="18"/>
+    <rect x="214" y="528" width="148" height="36" rx="18"/>
+    <rect x="176" y="588" width="132" height="36" rx="18"/>
+    <path d="M392 392h248l92 92v248H484L392 640V392z"/>
+    <path d="M640 392l92 92H640V392z" fill="#FFF6D6"/>
+    <path d="M484 484h156v156H484z" fill="#F5C542"/>
+  </g>
+</svg>

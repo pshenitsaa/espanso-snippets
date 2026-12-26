@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Сниппеты Espanso</title>
+  <link rel="stylesheet" href="/app.css?v=compact1" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icon.png" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-mark" src="/icon.svg" alt="" />
+        <div>
+          <strong>Сниппеты</strong>
+          <p id="statusLine">Загрузка...</p>
+        </div>
+      </div>
+      <label class="search-box">
+        <input id="search" type="search" placeholder="Триггер, текст или тег" autocomplete="off" />
+      </label>
+      <div class="topbar-actions">
+        <button class="ghost" id="themeBtn" type="button">Тема</button>
+        <button class="ghost" id="reloadEspanso" type="button">Обновить Espanso</button>
+        <button class="primary" id="newSnippetBtn" type="button">Новый сниппет</button>
+      </div>
+    </header>
+
+    <nav class="tabs" id="viewBar">
+      <button type="button" class="tab active" data-view="home">Популярные</button>
+      <button type="button" class="tab" data-view="catalog">Все сниппеты</button>
+    </nav>
+    <div class="tag-nav hidden" id="tagNav"></div>
+
+    <main class="page">
+      <section class="search-panel hidden" id="searchPanel">
+        <div class="page-head">
+          <p class="lead" id="searchCount">Поиск по всем сниппетам</p>
+        </div>
+        <div id="searchList" class="card-list"></div>
+      </section>
+      <section class="home-panel" id="homePanel">
+        <div class="page-head">
+          <div>
+            <h1>Самые используемые</h1>
+            <p class="lead" id="countLabel">Считаем раскрытия...</p>
+          </div>
+          <div class="scope-bar" id="periodBar">
+            <button type="button" class="chip" data-period="today">Сегодня</button>
+            <button type="button" class="chip" data-period="week">Неделя</button>
+            <button type="button" class="chip" data-period="month">Месяц</button>
+            <button type="button" class="chip" data-period="year">Год</button>
+            <button type="button" class="chip active" data-period="all">Всё время</button>
+          </div>
+        </div>
+        <div class="stats-note hidden" id="statsNote"></div>
+        <div id="topList" class="card-list"></div>
+      </section>
+
+      <section class="catalog-panel hidden" id="catalogPanel">
+        <div class="page-head">
+          <div>
+            <h1>Все сниппеты</h1>
+            <p class="lead" id="catalogCount">0 сниппетов</p>
+          </div>
+        </div>
+        <div class="catalog-tools">
+          <div class="scope-bar" id="scopeBar">
+            <button type="button" class="chip active" data-scope="all">Везде</button>
+            <button type="button" class="chip" data-scope="name">Название</button>
+            <button type="button" class="chip" data-scope="body">Текст</button>
+            <button type="button" class="chip" data-scope="tags">Теги</button>
+          </div>
+          <div class="file-bar" id="fileBar">
+            <label class="field compact">
+              <span>Файл</span>
+              <select id="fileFilter"></select>
+            </label>
+            <button class="ghost" id="newFileBtn" type="button">Новый файл</button>
+          </div>
+          <div class="tag-filter" id="tagFilter"></div>
+        </div>
+        <div id="snippetList" class="card-list"></div>
+      </section>
+    </main>
+    <footer class="app-footer">
+      <span>↑↓ выбрать · Enter или клик — скопировать · Изменить — открыть редактор</span>
+      <span>⌘K поиск · ⌘N новый</span>
+    </footer>
+  </div>
+
+  <div class="drawer-backdrop hidden" id="drawerBackdrop"></div>
+  <aside class="drawer" id="editorPane" aria-hidden="true">
+    <div class="drawer-head">
+      <div>
+        <p class="eyebrow" id="fileEyebrow">Редактор</p>
+        <h2 id="editorTitle">Сниппет</h2>
+      </div>
+      <button type="button" class="ghost" id="closeEditorBtn">Закрыть</button>
+    </div>
+
+    <div class="empty" id="emptyState">
+      <p>Выберите сниппет из списка или создайте новый.</p>
+    </div>
+
+    <form id="editorForm" class="editor-form hidden" autocomplete="off">
+      <div class="editor-actions">
+        <button type="button" class="ghost" id="duplicateBtn">Дублировать</button>
+        <button type="button" class="danger" id="deleteBtn">Удалить</button>
+        <button type="button" class="ghost" id="copyBtn">Копировать</button>
+        <button type="submit" class="primary" id="saveBtn">Сохранить</button>
+      </div>
+
+      <div class="banner hidden" id="packageBanner">
+        Это сниппет из пакета. Обновление пакета может его перезаписать. Для постоянных правок лучше скопировать его в свой файл.
+      </div>
+      <div class="banner warn hidden" id="dupBanner"></div>
+      <div class="banner error hidden" id="errorBanner"></div>
+
+      <label class="field">
+        <span>Триггер</span>
+        <input id="trigger" placeholder=":привет или фраза для поиска" />
+        <small>То, что вы печатаете. Несколько триггеров указывайте через запятую.</small>
+      </label>
+
+      <div class="row">
+        <label class="field">
+          <span>Файл</span>
+          <select id="targetFile"></select>
+        </label>
+        <label class="field">
+          <span>Тип</span>
+          <select id="kind">
+            <option value="replace">Обычный текст</option>
+            <option value="markdown">Markdown</option>
+            <option value="html">HTML</option>
+            <option value="form">Форма</option>
+            <option value="image_path">Картинка</option>
+          </select>
+        </label>
+      </div>
+
+      <label class="field">
+        <span id="contentLabel">Текст</span>
+        <textarea id="content" rows="12" placeholder="Текст, который появится после триггера"></textarea>
+      </label>
+
+      <div class="field">
+        <span>Теги</span>
+        <div class="tag-editor" id="tagEditor"></div>
+        <div class="tag-style" id="tagStyle">
+          <div class="tag-symbols" id="tagSymbols"></div>
+          <div class="tag-colors" id="tagColors"></div>
+        </div>
+        <div class="tag-add">
+          <input id="tagInput" placeholder="+dns, почта, @работа" />
+          <button type="button" class="ghost" id="addTagBtn">Добавить</button>
+        </div>
+        <small>Символ и цвет выбираются перед добавлением. В имени тега можно использовать + # @ : / . Разделяйте запятой или Enter. Нажмите на тег, чтобы изменить оформление, и на ×, чтобы убрать.</small>
+      </div>
+
+      <div class="inserts">
+        <button type="button" class="chip" data-insert="$|$">Курсор</button>
+        <button type="button" class="chip" data-insert="{{clipboard}}">Буфер обмена</button>
+        <button type="button" class="chip" data-var="date">Дата</button>
+        <button type="button" class="chip" data-var="choice">Выбор</button>
+        <button type="button" class="chip" data-var="form">Форма</button>
+      </div>
+
+      <details class="panel" open>
+        <summary>Дополнительно</summary>
+        <div class="checks">
+          <label><input type="checkbox" id="forceClipboard" /> Вставлять через буфер обмена</label>
+          <label><input type="checkbox" id="word" /> Срабатывать только как отдельное слово</label>
+          <label><input type="checkbox" id="propagate" /> Подстраивать регистр</label>
+        </div>
+        <div class="row">
+          <label class="field">
+            <span>Подпись</span>
+            <input id="label" placeholder="Необязательно" />
+          </label>
+          <label class="field">
+            <span>Слова для поиска</span>
+            <input id="searchTerms" placeholder="через запятую" />
+          </label>
+        </div>
+      </details>
+
+      <details class="panel" id="varsPanel">
+        <summary>Переменные и формы</summary>
+        <p class="hint">Дата, выбор, поля формы, команда оболочки. Можно оставить пустым.</p>
+        <div id="varsList"></div>
+        <div class="var-add">
+          <button type="button" class="ghost" data-add-var="date">Дата</button>
+          <button type="button" class="ghost" data-add-var="clipboard">Буфер</button>
+          <button type="button" class="ghost" data-add-var="echo">Текст</button>
+          <button type="button" class="ghost" data-add-var="choice">Выбор</button>
+          <button type="button" class="ghost" data-add-var="form">Форма</button>
+          <button type="button" class="ghost" data-add-var="shell">Команда</button>
+        </div>
+      </details>
+    </form>
+  </aside>
+
+  <div class="theme-panel hidden" id="themePanel">
+    <div class="theme-panel-head">
+      <strong>Тема оформления</strong>
+      <button type="button" class="ghost" id="themeClose">Закрыть</button>
+    </div>
+    <p class="theme-section">Встроенные</p>
+    <div id="themeList" class="theme-list"></div>
+    <p class="theme-section">macOS Terminal</p>
+    <label class="field">
+      <span>Найти тему</span>
+      <input id="themeCatalogSearch" placeholder="Dracula, Nord, Solarized..." />
+    </label>
+    <div id="themeCatalog" class="theme-list"></div>
+    <p class="hint">Темы подтягиваются из github.com/lysyi3m/macos-terminal-themes</p>
+    <label class="field">
+      <span>Загрузить по ссылке</span>
+      <input id="themeUrl" placeholder="https://github.com/.../Dracula.terminal" />
+    </label>
+    <div class="theme-actions">
+      <button type="button" class="primary" id="themeLoadBtn">Загрузить</button>
+    </div>
+    <label class="field">
+      <span>Или вставьте JSON</span>
+      <textarea id="themeJson" rows="6" placeholder='{"name":"моя","theme_colors":{"background":"#1e1e1e","foreground":"#ffffff"}}'></textarea>
+    </label>
+    <div class="theme-actions">
+      <button type="button" class="ghost" id="themeApplyJson">Применить JSON</button>
+    </div>
+    <p class="hint">Можно вставить JSON Terminus или ссылку на файл .terminal.</p>
+  </div>
+
+  <div class="toast hidden" id="toast"></div>
+  <script src="/themes.js?v=compact1"></script>
+  <script src="/app.js?v=compact1"></script>
+</body>
+</html>
