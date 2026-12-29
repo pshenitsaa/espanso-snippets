@@ -1,7 +1,7 @@
 class EspansoSnippets < Formula
   desc "Editor for Espanso snippets"
-  homepage "https://gitlab.com/sprnthost-ru-group/espanso-snippets-sph"
-  head "https://gitlab.com/sprnthost-ru-group/espanso-snippets-sph.git", branch: "main"
+  homepage "https://github.com/pokaneprishel/espanso-snippets"
+  head "https://github.com/pokaneprishel/espanso-snippets.git", branch: "main"
 
   depends_on "python@3.12"
 

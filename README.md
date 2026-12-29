@@ -17,42 +17,44 @@ Espanso stores snippets as YAML. This app opens the current config, shows the mo
 - keep YAML comments
 - backup a file before each save
 
-## Install (GitLab, без sudo)
+## Install (GitHub, без sudo, без токенов)
 
-Установка полностью пользовательская — `sudo` не требуется нигде (ни `apt`, ни запись в `/usr`).
-Всё ставится в домашнюю папку:
+Одна команда на macOS и Linux — публичный репозиторий, никаких аккаунтов, токенов и прав администратора (`sudo` не нужен):
 
-- macOS: `~/Library/Application Support/Espanso Snippets/app` и `~/Applications/Espanso Snippets.app`
-- Linux: `~/.local/share/espanso-snippets` и `~/.local/bin/espanso-snippets`
+```bash
+curl -fsSL https://raw.githubusercontent.com/pokaneprishel/espanso-snippets/main/get.sh | bash
+```
 
-На машине нужны: Espanso, `python3` (3.9+), `curl`, доступ к `pypi.org`. Пакет `git` и модуль `python3-venv` **не обязательны** (скрипт умеет скачивать tar.gz-архив репозитория и поднимать pip без ensurepip). На Linux системный WebKitGTK тоже **не обязателен**: если его нет, установщик сам ставит Qt6 (`pywebview[qt]`) wheel-пакетами внутри venv — это нативное окно QtWebEngine, без браузера и без sudo.
+Что делает установщик:
+- `get.sh` скачивает tar.gz-архив ветки `main` напрямую с GitHub (`git` на машине не нужен) и запускает `install.sh`.
+- Всё ставится только в домашнюю папку пользователя:
+  - macOS: `~/Library/Application Support/Espanso Snippets/app` и `~/Applications/Espanso Snippets.app`
+  - Linux: `~/.local/share/espanso-snippets` и `~/.local/bin/espanso-snippets`
+- Если нет системного `python3-venv`/`ensurepip` — pip ставится прямо в venv без `sudo`.
+- На Linux, если нет системного WebKitGTK, автоматически ставится Qt6 (`pywebview[qt]`) wheel-пакетами внутри venv — нативное окно без браузера и без `sudo`.
 
-### Видимость проекта в GitLab (что выбрать)
+Что должно быть на рабочем компьютере заранее: **Espanso**, `python3` (3.9+), `curl`, доступ к `github.com` и `pypi.org`.
 
-- **Public** — проще всего для рассылки: код открыт, установка на любых рабочих компах без токенов одной командой:
-  ```bash
-  curl -fsSL https://gitlab.com/sprnthost-ru-group/espanso-snippets-sph/-/raw/main/get.sh | bash
-  ```
-- **Internal** — на gitlab.com виден **любому** залогиненному пользователю gitlab.com (не только вашей компании!), а анонимному `curl` всё равно нужен вход. Для внутреннего скрипта неудобно.
-- **Private** — видят только участники проекта. Самый безопасный вариант для кода компании. Для рабочих компов создайте отдельный read-only токен (не свой личный пароль):
-  - **Вариант A (без `git` и без sudo на рабочих компах):** Personal Access Token со scope `read_repository` (или Project Access Token с ролью Reporter + `read_repository`):
-    ```bash
-    T="<токен>"
-    curl -fsSL -H "PRIVATE-TOKEN: $T" \
-      "https://gitlab.com/api/v4/projects/sprnthost-ru-group%2Fespanso-snippets-sph/repository/files/get.sh/raw?ref=main" \
-      | ESPANSO_SNIPPETS_TOKEN="$T" bash
-    ```
-  - **Вариант B (Deploy Token через `git clone`, требует установленный `git`, sudo не нужен):**
-    `Settings → Repository → Deploy tokens → Add token`, scope `read_repository`:
-    ```bash
-    git clone --depth 1 "https://<username>:<deploy_token>@gitlab.com/sprnthost-ru-group/espanso-snippets-sph.git" /tmp/es-install \
-      && bash /tmp/es-install/install.sh
-    ```
+Установка из клонированной папки вручную (опционально):
+
+```bash
+git clone https://github.com/pokaneprishel/espanso-snippets.git
+cd espanso-snippets
+./install.sh
+```
+
+Homebrew (опционально, macOS):
+
+```bash
+brew install --HEAD https://github.com/pokaneprishel/espanso-snippets.git
+```
 
 ### Обновление и удаление
 
-- Обновление: повторить команду установки — код и зависимости обновятся, сниппеты/команды/`usage.json` останутся на месте.
-- Удаление: `bash ~/.local/share/espanso-snippets/uninstall.sh` (Linux) или из папки `app` на macOS; пользовательские данные Espanso не удаляются.
+- **Обновление:** повторить команду установки — код и зависимости обновятся, а сниппеты, вкладка «Команды» и статистика останутся на месте.
+- **Удаление** (пользовательские данные Espanso не удаляются):
+  - macOS: `bash "$HOME/Library/Application Support/Espanso Snippets/app/uninstall.sh"`
+  - Linux: `bash "$HOME/.local/share/espanso-snippets/uninstall.sh"`
 
 ## Local run
 
