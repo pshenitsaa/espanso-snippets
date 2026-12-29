@@ -12,3 +12,7 @@ tags.json
 tag-meta.json
 commands.json
 usage.json
+
+# accidental local keys
+/gitlab
+/gitlab.pub
