@@ -231,3 +231,7 @@ EOF
   echo "If the command is not found, add ~/.local/bin to PATH."
   install_linux_hotkey || true
 fi
+
+# Завершаем старый запущенный экземпляр из $DEST, чтобы клик по иконке открыл свежий код,
+# а не «поднял» старое окно (или зависшее окно со старой логикой).
+pkill -f "$DEST/server.py" >/dev/null 2>&1 || true

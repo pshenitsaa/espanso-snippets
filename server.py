@@ -1559,6 +1559,8 @@ class Handler(SimpleHTTPRequestHandler):
                 self._error(exc)
             return
         if parsed.path == "/api/snippets":
+            global MAIN_PAGE_READY_AT
+            MAIN_PAGE_READY_AT = time.time()
             try:
                 assert STORE is not None
                 qs = parse_qs(parsed.query)
@@ -1674,6 +1676,12 @@ class Handler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/window/focus":
                 # сервер ответил => экземпляр уже запущен; поднимаем его окно
                 focus_app_window()
+                self._json(200, {"ok": True})
+                return
+            if parsed.path == "/api/client-error":
+                msg = str(payload.get("message") or "")[:1000]
+                src = str(payload.get("source") or "")[:300]
+                print(f"[client-js-error] {msg} ({src})", file=sys.stderr, flush=True)
                 self._json(200, {"ok": True})
                 return
             if parsed.path == "/api/usage":
@@ -2089,11 +2097,70 @@ def configure_linux_gui_env() -> None:
         "--no-sandbox",
         "--disable-dev-shm-usage",
         "--disable-gpu",
-        "--proxy-bypass-list=127.0.0.1;localhost",
+        "--proxy-bypass-list=127.0.0.1,localhost",
     ):
         if extra not in flags:
             flags.append(extra)
     os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
+
+    # Qt6 QWebEngineView на нативном Wayland (KDE Plasma, часть драйверов с Vulkan/Vaapi ошибками)
+    # нередко рисует белый кадр. Если XWayland доступен (DISPLAY задан), по умолчанию используем xcb.
+    # Явный QT_QPA_PLATFORM или ESPANSO_SNIPPETS_QT_PLATFORM от пользователя имеет приоритет.
+    preferred_platform = os.environ.get("ESPANSO_SNIPPETS_QT_PLATFORM", "").strip()
+    if preferred_platform and not os.environ.get("QT_QPA_PLATFORM"):
+        os.environ["QT_QPA_PLATFORM"] = preferred_platform
+    elif not os.environ.get("QT_QPA_PLATFORM"):
+        wayland_session = bool(os.environ.get("WAYLAND_DISPLAY")) or (
+            os.environ.get("XDG_SESSION_TYPE", "").lower() == "wayland"
+        )
+        if wayland_session and os.environ.get("DISPLAY"):
+            os.environ["QT_QPA_PLATFORM"] = "xcb"
+
+
+def install_qt_shared_profile_patch() -> None:
+    """Один общий QWebEngineProfile на все окна Qt вместо нескольких с одним каталогом.
+
+    pywebview 6.x создаёт в каждом BrowserView новый QWebEngineProfile('pywebview') и назначает
+    ему один и тот же PersistentStoragePath на диске. На Qt6 два независимых профиля Chromium,
+    делящие одну папку Local Storage/leveldb, приводят к дедлоку синхронного localStorage:
+    первый скрипт index.html (themes.js) замирает на localStorage.getItem() до старта app.js
+    (страница скачивается с 200 OK, но /api/status не вызывается, окно остаётся белым).
+
+    Возвращаем один общий экземпляр профиля — штатный способ Qt6 (QWebEnginePage(profile, parent))
+    делить хранилище и кэш между несколькими представлениями в одном процессе.
+    """
+    import importlib
+
+    qt_platform = importlib.import_module("webview.platforms.qt")
+    if getattr(qt_platform, "_snippets_shared_profile_installed", False):
+        return
+
+    from qtpy.QtWebEngineWidgets import QWebEngineProfile as QtWebEngineProfile
+
+    profiles: dict[str, Any] = {}
+    original_class = QtWebEngineProfile
+
+    def shared_profile_factory(name: Any = None, *args: Any, **kwargs: Any) -> Any:
+        # Безымянный профиль (private_mode) оставляем изолированным, как и задумано.
+        if not isinstance(name, str) or not name:
+            if name is None:
+                return original_class(*args, **kwargs)
+            return original_class(name, *args, **kwargs)
+        existing = profiles.get(name)
+        if existing is not None:
+            # pywebview следующей строкой вызовет setPersistentStoragePath(тот же путь):
+            # для уже инициализированного общего профиля Qt это безопасный no-op.
+            return existing
+        profile = original_class(name, *args, **kwargs)
+        profiles[name] = profile
+        return profile
+
+    # Модуль импортирован нами до webview.start(): фиксируем тот же storage_path в модуле,
+    # чтобы pywebview вызывал setPersistentStoragePath с правильным каталогом (без конфликтов путей).
+    qt_platform._profile_storage_path = str(app_data_dir() / "webview")
+    qt_platform.QWebEngineProfile = shared_profile_factory
+    qt_platform._snippets_shared_profile_installed = True
+    print("Qt: включён общий QWebEngineProfile для всех окон (защита от дедлока localStorage)", flush=True)
 
 
 def linux_window_healthcheck(main_win: Any, quick_win: Any, main_url: str, quick_url: str) -> None:
@@ -2136,6 +2203,21 @@ def linux_window_healthcheck(main_win: Any, quick_win: Any, main_url: str, quick
         print(f"GTK healthcheck failed: {exc}", file=sys.stderr, flush=True)
 
 
+MAIN_PAGE_READY_AT = 0.0
+
+
+def qt_window_healthcheck(main_win: Any, main_url: str) -> None:
+    """Страховка для Qt: если рендерер стартовал, но страница не дошла до API — перезагрузить один раз."""
+    time.sleep(8.0)
+    try:
+        if MAIN_PAGE_READY_AT > 0:
+            return
+        print("Qt healthcheck: главное окно не вызвало API за 8с — повторная загрузка URL", file=sys.stderr, flush=True)
+        main_win.load_url(main_url)
+    except Exception as exc:  # noqa: BLE001
+        print(f"Qt healthcheck failed: {exc}", file=sys.stderr, flush=True)
+
+
 def open_desktop_window(url: str, quick: bool = False) -> None:
     global WINDOW_OPEN, MAIN_WINDOW, QUICK_WINDOW, QUICK_VISIBLE
     try:
@@ -2147,13 +2229,32 @@ def open_desktop_window(url: str, quick: bool = False) -> None:
     gui_arg: str | None = None
     start_kwargs: dict[str, Any] = {}
     if is_linux:
+        import importlib
+
         configure_linux_gui_env()
         forced = os.environ.get("ESPANSO_SNIPPETS_GUI", "").strip().lower()
         if forced in ("gtk", "qt"):
             gui_arg = forced
+        else:
+            # Пробуем оба движка сами, чтобы выбрать рабочий до запуска цикла Qt/GTK.
+            for candidate in ("gtk", "qt"):
+                try:
+                    importlib.import_module(f"webview.platforms.{candidate}")
+                    gui_arg = candidate
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    print(f"GUI backend {candidate} недоступен: {type(exc).__name__}: {exc}", flush=True)
+        if gui_arg in ("gtk", "qt"):
             start_kwargs["gui"] = gui_arg
-        start_kwargs["func"] = linux_window_healthcheck
-
+        if gui_arg == "qt":
+            try:
+                install_qt_shared_profile_patch()
+            except Exception as exc:  # noqa: BLE001
+                print(f"Не удалось включить общий QWebEngineProfile: {exc}", file=sys.stderr, flush=True)
+        if gui_arg == "qt":
+            start_kwargs["func"] = qt_window_healthcheck
+        else:
+            start_kwargs["func"] = linux_window_healthcheck
 
     WINDOW_OPEN = True
     unregister_hotkey = None
@@ -2232,12 +2333,15 @@ def open_desktop_window(url: str, quick: bool = False) -> None:
 
         threading.Thread(target=exit_when_no_windows, daemon=True).start()
         if is_linux:
-            start_kwargs["args"] = (
-                main_win,
-                quick_win,
-                url,
-                f"{url.rstrip('/')}/quick",
-            )
+            if start_kwargs.get("func") is linux_window_healthcheck:
+                start_kwargs["args"] = (
+                    main_win,
+                    quick_win,
+                    url,
+                    f"{url.rstrip('/')}/quick",
+                )
+            elif start_kwargs.get("func") is qt_window_healthcheck:
+                start_kwargs["args"] = (main_win, url)
         webview.start(
             private_mode=False,
             storage_path=str(app_data_dir() / "webview"),
@@ -2324,6 +2428,10 @@ def run_doctor(port: int) -> None:
     }
     proxy_info["no_proxy"] = os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or "—"
     print("Proxy:", proxy_info)
+    print("Qt env:", {
+        k: os.environ.get(k) or "—"
+        for k in ("QT_QPA_PLATFORM", "QTWEBENGINE_CHROMIUM_FLAGS", "ESPANSO_SNIPPETS_GUI")
+    })
 
     for mod_name in ("webview.platforms.gtk", "webview.platforms.qt"):
         try:

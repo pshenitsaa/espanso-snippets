@@ -58,7 +58,13 @@ brew install --HEAD https://github.com/pshenitsaa/espanso-snippets.git
 
 ### Linux: если белый экран или окно не поднимается
 
-Установщик сам отключает песочницы рендерера (`bubblewrap` / Chromium sandbox — они блокируются корпоративными ядрами и AppArmor Ubuntu 24.04+ без прав `sudo`), аппаратный DMA-BUF/GPU и пропускает `127.0.0.1` мимо системного прокси. Если белый экран остался:
+Что приложение делает автоматически на Linux:
+- использует **один общий `QWebEngineProfile`** для всех окон Qt (стандартный pywebview создаёт по профилю на окно с **одной и той же папкой хранилища** на диске — из-за этого `localStorage` в `themes.js` зависает до запуска `app.js`, и окно остаётся белым, хотя HTML/JS скачаны с кодом 200);
+- отключает песочницы рендерера (`bubblewrap` / Chromium sandbox — их блокируют корпоративные ядра и AppArmor без `sudo`) и аппаратный GPU/DMA-BUF;
+- на Wayland-сессии с доступным XWayland (`DISPLAY` задан) запускает Qt через `xcb` (`QT_QPA_PLATFORM=xcb`) — обход белого кадра `QWebEngineView` на Wayland/Vulkan;
+- пропускает `127.0.0.1` мимо прокси и пишет JS-ошибки окна в `server.log` (видны в `--doctor`).
+
+Если белый экран остался:
 
 1. **Обновить код и полностью перезапустить процесс** (старый «зависший» экземпляр мог остаться висеть на порту 17865):
    ```bash
@@ -72,7 +78,11 @@ brew install --HEAD https://github.com/pshenitsaa/espanso-snippets.git
    curl -fsSL https://raw.githubusercontent.com/pshenitsaa/espanso-snippets/main/get.sh | bash
    ~/.local/bin/espanso-snippets --restart
    ```
-3. **Снять диагностику и прислать разработчику** (ничего не меняет, только печатает информацию и хвост `server.log`):
+3. **Попробовать нативный Wayland вместо `xcb`** (если `xcb`/XWayland на вашей системе работает хуже):
+   ```bash
+   ESPANSO_SNIPPETS_QT_PLATFORM=wayland ~/.local/bin/espanso-snippets --restart
+   ```
+4. **Снять диагностику и прислать разработчику** (ничего не меняет, только печатает информацию и хвост `server.log`):
    ```bash
    ~/.local/share/espanso-snippets/.venv/bin/python ~/.local/share/espanso-snippets/server.py --doctor
    ```

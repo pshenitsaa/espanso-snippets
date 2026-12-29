@@ -1,3 +1,27 @@
+// Пишем JS-ошибки главного окна в server.log (видно в --doctor при диагностике белого экрана).
+(() => {
+  let sent = 0;
+  const report = (message, source) => {
+    if (sent >= 10) return;
+    sent += 1;
+    try {
+      fetch("/api/client-error", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: String(message || "").slice(0, 800), source: String(source || "") }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch (_) {}
+  };
+  window.addEventListener("error", (e) => {
+    report(e.message || e.type, `${e.filename || "inline"}:${e.lineno || 0}`);
+  });
+  window.addEventListener("unhandledrejection", (e) => {
+    const r = e.reason;
+    report((r && r.stack) || (r && r.message) || String(r), "unhandledrejection");
+  });
+})();
+
 const BUILTIN_THEMES = [
   {
     name: "soft",
@@ -214,7 +238,11 @@ function applyTheme(theme) {
   root.style.setProperty("--hover", selection);
   root.style.setProperty("--active", selection);
   document.body.style.background = bg;
-  localStorage.setItem("espanso-snippets-theme", JSON.stringify({ name: theme.name || "custom", colors: c, source: theme.source || "" }));
+  try {
+    localStorage.setItem("espanso-snippets-theme", JSON.stringify({ name: theme.name || "custom", colors: c, source: theme.source || "" }));
+  } catch (_) {
+    // Недоступное/полное хранилище не должно ломать старт приложения.
+  }
 }
 
 function loadSavedTheme() {
