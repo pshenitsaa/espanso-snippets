@@ -22,7 +22,7 @@ Espanso stores snippets as YAML. This app opens the current config, shows the mo
 Одна команда на macOS и Linux — публичный репозиторий, никаких аккаунтов, токенов и прав администратора (`sudo` не нужен):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/pokaneprishel/espanso-snippets/main/get.sh | bash
+curl -fsSL https://raw.githubusercontent.com/pshenitsaa/espanso-snippets/main/get.sh | bash
 ```
 
 Что делает установщик:
@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/pokaneprishel/espanso-snippets/main
 Установка из клонированной папки вручную (опционально):
 
 ```bash
-git clone https://github.com/pokaneprishel/espanso-snippets.git
+git clone https://github.com/pshenitsaa/espanso-snippets.git
 cd espanso-snippets
 ./install.sh
 ```
@@ -46,7 +46,7 @@ cd espanso-snippets
 Homebrew (опционально, macOS):
 
 ```bash
-brew install --HEAD https://github.com/pokaneprishel/espanso-snippets.git
+brew install --HEAD https://github.com/pshenitsaa/espanso-snippets.git
 ```
 
 ### Обновление и удаление

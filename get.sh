@@ -2,10 +2,10 @@
 # Bootstrap installer for macOS and Linux (GitHub / GitLab). Не требует sudo и git.
 #
 # Установка одной командой (публичный репозиторий):
-#   curl -fsSL https://raw.githubusercontent.com/pokaneprishel/espanso-snippets/main/get.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/pshenitsaa/espanso-snippets/main/get.sh | bash
 set -euo pipefail
 
-DEFAULT_CLONE_URL="https://github.com/pokaneprishel/espanso-snippets.git"
+DEFAULT_CLONE_URL="https://github.com/pshenitsaa/espanso-snippets.git"
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
 REPO="${ESPANSO_SNIPPETS_REPO:-}"
