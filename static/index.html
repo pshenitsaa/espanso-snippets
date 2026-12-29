@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Сниппеты Espanso</title>
-  <link rel="stylesheet" href="/app.css?v=compact1" />
+  <link rel="stylesheet" href="/app.css?v=sec1" />
   <link rel="icon" href="/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="/icon.png" />
 </head>
@@ -14,7 +14,7 @@
       <div class="brand">
         <img class="brand-mark" src="/icon.svg" alt="" />
         <div>
-          <strong>Сниппеты</strong>
+          <strong>Snippets SPH</strong>
           <p id="statusLine">Загрузка...</p>
         </div>
       </div>
@@ -31,6 +31,7 @@
     <nav class="tabs" id="viewBar">
       <button type="button" class="tab active" data-view="home">Популярные</button>
       <button type="button" class="tab" data-view="catalog">Все сниппеты</button>
+      <button type="button" class="tab" data-view="commands">Команды</button>
     </nav>
     <div class="tag-nav hidden" id="tagNav"></div>
 
@@ -84,9 +85,30 @@
         </div>
         <div id="snippetList" class="card-list"></div>
       </section>
+
+      <section class="commands-panel hidden" id="commandsPanel">
+        <div class="page-head">
+          <div>
+            <h1>Bash, SQL и другие команды</h1>
+            <p class="lead" id="commandCount">0 команд</p>
+          </div>
+          <button class="primary" id="newCommandBtn" type="button">Новая команда</button>
+        </div>
+        <div class="catalog-tools">
+          <div class="scope-bar" id="commandTypeBar">
+            <button type="button" class="chip active" data-command-type="all">Все</button>
+            <button type="button" class="chip" data-command-type="bash">Bash</button>
+            <button type="button" class="chip" data-command-type="sql">SQL</button>
+            <button type="button" class="chip" data-command-type="php">PHP</button>
+            <button type="button" class="chip" data-command-type="python">Python</button>
+            <button type="button" class="chip" data-command-type="node">Node.js</button>
+          </div>
+        </div>
+        <div id="commandList" class="card-list"></div>
+      </section>
     </main>
     <footer class="app-footer">
-      <span>↑↓ выбрать · Enter или клик — скопировать · Изменить — открыть редактор</span>
+      <span>↑↓ выбрать · Enter или клик — скопировать · Предпросмотр — полный текст · Изменить — открыть редактор</span>
       <span>⌘K поиск · ⌘N новый</span>
     </footer>
   </div>
@@ -154,6 +176,7 @@
           <div class="tag-symbols" id="tagSymbols"></div>
           <div class="tag-colors" id="tagColors"></div>
         </div>
+        <div class="tag-suggest" id="tagSuggest"></div>
         <div class="tag-add">
           <input id="tagInput" placeholder="+dns, почта, @работа" />
           <button type="button" class="ghost" id="addTagBtn">Добавить</button>
@@ -204,6 +227,49 @@
     </form>
   </aside>
 
+  <div class="drawer-backdrop hidden" id="commandDrawerBackdrop"></div>
+  <aside class="drawer" id="commandDrawer" aria-hidden="true">
+    <div class="drawer-head">
+      <div>
+        <p class="eyebrow">Команда</p>
+        <h2 id="commandEditorTitle">Новая команда</h2>
+      </div>
+      <button type="button" class="ghost" id="closeCommandDrawerBtn">Закрыть</button>
+    </div>
+    <form id="commandForm" class="editor-form" autocomplete="off">
+      <div class="editor-actions">
+        <button type="button" class="ghost" id="copyCommandBtn">Копировать</button>
+        <button type="button" class="danger hidden" id="deleteCommandBtn">Удалить</button>
+        <button type="submit" class="primary" id="saveCommandBtn">Сохранить</button>
+      </div>
+      <div class="banner error hidden" id="commandErrorBanner"></div>
+      <div class="row">
+        <label class="field">
+          <span>Тип</span>
+          <select id="commandType">
+            <option value="bash">Bash</option>
+            <option value="sql">SQL</option>
+            <option value="php">PHP</option>
+            <option value="python">Python</option>
+            <option value="node">Node.js</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>Название</span>
+          <input id="commandTitle" placeholder="Например: Инициализация схемы" />
+        </label>
+      </div>
+      <label class="field">
+        <span>Описание</span>
+        <input id="commandDescription" placeholder="Необязательно" />
+      </label>
+      <label class="field">
+        <span>Команда</span>
+        <textarea id="commandBody" class="mono-field" rows="12" spellcheck="false" placeholder="kubectl get pods -A&#10;SELECT * FROM users LIMIT 10;"></textarea>
+      </label>
+    </form>
+  </aside>
+
   <div class="theme-panel hidden" id="themePanel">
     <div class="theme-panel-head">
       <strong>Тема оформления</strong>
@@ -235,8 +301,37 @@
     <p class="hint">Можно вставить JSON Terminus или ссылку на файл .terminal.</p>
   </div>
 
+  <div class="tag-picker hidden" id="tagPicker">
+    <div class="tag-picker-head">
+      <strong>Теги</strong>
+      <button type="button" class="tag-x popup-close" id="tagPickerClose" aria-label="Закрыть">×</button>
+    </div>
+    <div class="tag-picker-list" id="tagPickerList"></div>
+    <div class="tag-add">
+      <input id="tagPickerInput" placeholder="Новый тег" />
+      <button type="button" class="ghost" id="tagPickerAdd">Добавить</button>
+    </div>
+  </div>
+
+  <div class="preview-popup hidden" id="previewPopup">
+    <div class="preview-head">
+      <div>
+        <p class="eyebrow" id="previewEyebrow">Предпросмотр</p>
+        <strong id="previewTitle"></strong>
+      </div>
+      <button type="button" class="tag-x popup-close" id="previewClose" aria-label="Закрыть">×</button>
+    </div>
+    <div class="preview-badges" id="previewBadges"></div>
+    <pre class="preview-body" id="previewBody"></pre>
+    <div class="preview-meta" id="previewMeta"></div>
+    <div class="preview-actions">
+      <button type="button" class="primary" id="previewCopyBtn">Копировать</button>
+      <button type="button" class="ghost" id="previewEditBtn">Изменить</button>
+    </div>
+  </div>
+
   <div class="toast hidden" id="toast"></div>
-  <script src="/themes.js?v=compact1"></script>
-  <script src="/app.js?v=compact1"></script>
+  <script src="/themes.js?v=sec1"></script>
+  <script src="/app.js?v=sec1"></script>
 </body>
 </html>

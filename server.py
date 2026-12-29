@@ -4,18 +4,23 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
+import ipaddress
 import os
 import plistlib
+import queue
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
-import webbrowser
+import uuid
+
 from datetime import datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -147,6 +152,53 @@ def tags_path() -> Path:
 
 def tag_meta_path() -> Path:
     return app_data_dir() / "tag-meta.json"
+
+
+COMMAND_TYPES = ("bash", "sql", "php", "python", "node")
+
+
+def commands_path() -> Path:
+    return app_data_dir() / "commands.json"
+
+
+def normalize_command(raw: Any) -> dict[str, Any] | None:
+    data = raw if isinstance(raw, dict) else {}
+    title = str(data.get("title") or "").strip()
+    body = str(data.get("command") or "").strip()
+    if not title and not body:
+        return None
+    kind = str(data.get("type") or "bash").strip().lower()
+    if kind not in COMMAND_TYPES:
+        kind = "bash"
+    try:
+        count = max(0, int(data.get("count") or 0))
+    except (TypeError, ValueError):
+        count = 0
+    return {
+        "id": str(data.get("id") or uuid.uuid4().hex[:12]),
+        "type": kind,
+        "title": title or body.splitlines()[0][:60],
+        "command": body,
+        "description": str(data.get("description") or "").strip(),
+        "count": count,
+        "created": str(data.get("created") or datetime.now(timezone.utc).isoformat(timespec="seconds")),
+    }
+
+
+def load_commands() -> list[dict[str, Any]]:
+    data = load_json_file(commands_path(), {"items": []})
+    raw = data.get("items") if isinstance(data, dict) else data
+    if not isinstance(raw, list):
+        return []
+    return [item for entry in raw if (item := normalize_command(entry)) is not None]
+
+
+def save_commands(items: list[dict[str, Any]]) -> None:
+    save_json_file(commands_path(), {"items": items})
+
+
+def sorted_commands(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return sorted(items, key=lambda item: (-int(item.get("count") or 0), str(item.get("title") or "").lower()))
 
 
 TAG_COLORS = ("red", "orange", "yellow", "green", "blue", "purple", "pink", "gray")
@@ -632,11 +684,67 @@ def canonicalize_theme_url(url: str) -> str:
     return url.strip()
 
 
-def download_url(url: str, limit: int = 400_000) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "espanso-snippets/1.3", "Accept": "*/*"})
+def _is_public_http_url(url: str) -> bool:
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if parsed.username or parsed.password:
+        return False
+    if host in {"localhost"} or host.endswith(".local"):
+        return False
+    allowed_hosts = {"raw.githubusercontent.com", "api.github.com", "github.com"}
+    if host in allowed_hosts or host.endswith(".githubusercontent.com"):
+        return True
     try:
-        with urllib.request.urlopen(req, timeout=12) as resp:
-            return resp.read(limit)
+        infos = socket.getaddrinfo(host, parsed.port or 443, proto=socket.IPPROTO_TCP)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+            or not ip.is_global
+        ):
+            return False
+    return True
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: ANN001
+        if not _is_public_http_url(newurl):
+            raise urllib.error.URLError("Недопустимый адрес перенаправления")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def download_url(url: str, limit: int = 400_000) -> bytes:
+    if not _is_public_http_url(url):
+        raise ValueError("Разрешены только публичные https-ссылки")
+    req = urllib.request.Request(url, headers={"User-Agent": "espanso-snippets/1.3", "Accept": "*/*"})
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    try:
+        with opener.open(req, timeout=12) as resp:
+            final = resp.geturl()
+            if not _is_public_http_url(final):
+                raise ValueError("Недопустимый адрес перенаправления")
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = resp.read(min(65536, limit - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > limit:
+                    raise ValueError("Файл темы слишком большой")
+                chunks.append(chunk)
+            return b"".join(chunks)
     except urllib.error.URLError as exc:
         raise ValueError(f"Не удалось загрузить тему: {exc}") from exc
 
@@ -1073,6 +1181,35 @@ class Store:
     def __init__(self, config_dir: Path):
         self.config_dir = config_dir
         self.lock = threading.Lock()
+        self.usage_path = app_data_dir() / "usage.json"
+
+    def _local_usage(self) -> dict[str, int]:
+        try:
+            data = json.loads(self.usage_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k): max(0, int(v)) for k, v in data.items()}
+        except (OSError, ValueError, TypeError):
+            pass
+        return {}
+
+    def record_usage(self, triggers: list[str]) -> dict[str, int]:
+        """Учитываем копирования из приложения, чтобы рейтинг работал даже без espanso stats."""
+        with self.lock:
+            counts = self._local_usage()
+            for trig in triggers:
+                trig = str(trig or "").strip()
+                if trig:
+                    counts[trig] = counts.get(trig, 0) + 1
+            tmp = self.usage_path.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(counts, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(self.usage_path)
+            return counts
+
+    def combined_usage(self) -> dict[str, int]:
+        counts = dict(self._local_usage())
+        for trig, cnt in self._usage_counts().items():
+            counts[trig] = counts.get(trig, 0) + cnt
+        return counts
 
     def status(self) -> dict[str, Any]:
         running = False
@@ -1186,6 +1323,26 @@ class Store:
             saved["tag_meta"] = ensure_tag_meta(new_tags, payload.get("tag_meta"))
             return saved
 
+    def set_snippet_tags(self, file_id: str, index: int, raw_tags: Any, tag_meta: Any = None) -> dict[str, Any]:
+        path = safe_match_path(self.config_dir, file_id)
+        with self.lock:
+            data = load_yaml_file(path)
+            matches = data["matches"]
+            if index < 0 or index >= len(matches):
+                raise IndexError("Сниппет не найден")
+            item = serialize_match(matches[index], file_id, index)
+            new_tags = normalize_tags(raw_tags)
+            tags = load_tags()
+            key = tag_key(file_id, item["all_triggers"])
+            if new_tags:
+                tags[key] = new_tags
+            else:
+                tags.pop(key, None)
+            save_tags(tags)
+            item["tags"] = new_tags
+            item["tag_meta"] = ensure_tag_meta(new_tags, tag_meta)
+            return item
+
     def delete_snippet(self, file_id: str, index: int, expected: list[str] | None) -> None:
         path = safe_match_path(self.config_dir, file_id)
         with self.lock:
@@ -1215,6 +1372,62 @@ class Store:
         dump_yaml_file(path, data)
         return {"id": rel}
 
+    def _usage_counts(self) -> dict[str, int]:
+        now = time.time()
+        if getattr(self, "_usage_ts", 0) and now - self._usage_ts < 30:
+            return getattr(self, "_usage_counts_cache", {})
+        counts: dict[str, int] = {}
+        try:
+            proc = run_espanso(["stats", "--json", "--period", "all", "--count", "100"])
+            if proc.returncode == 0:
+                for row in parse_stats_output(proc.stdout or proc.stderr or "")["top"]:
+                    counts[row["trigger"]] = row["count"]
+        except Exception:  # noqa: BLE001
+            pass
+        self._usage_ts = now
+        self._usage_counts_cache = counts
+        return counts
+
+    def quick(self, query: str = "", limit: int = 30) -> dict[str, Any]:
+        """Компактный список для палитры ⌥⌘E с учётом частоты раскрытий."""
+        snippets, _errors = collect_snippets(self.config_dir)
+        counts = self.combined_usage()
+        q = (query or "").strip()
+        ranked: list[tuple[int, int, str, dict[str, Any]]] = []
+        for snip in snippets:
+            if q:
+                score = snippet_score(snip, q, "all")
+                if score <= 0:
+                    continue
+            else:
+                score = 1
+            count = max((counts.get(t, 0) for t in (snip.get("all_triggers") or [])), default=0)
+            if snip.get("regex"):
+                count = max(count, counts.get(str(snip["regex"]), 0))
+            trig = (snip.get("trigger") or (snip.get("all_triggers") or [""])[0] or "").lower()
+            ranked.append((score, count, trig, snip))
+        # Без запроса — чистый рейтинг популярности, при запросе — релевантность, затем частота.
+        ranked.sort(key=lambda item: (-item[0], -item[1], item[2]) if q else (-item[1], item[2]))
+        limit = max(1, min(int(limit or 30), 100))
+        items = []
+        for score, count, _trig, snip in ranked[:limit]:
+            items.append(
+                {
+                    "file": snip["file"],
+                    "index": snip["index"],
+                    "trigger": snip.get("trigger") or (snip.get("all_triggers") or [""])[0] or "",
+                    "all_triggers": snip.get("all_triggers") or [],
+                    "label": snip.get("label") or "",
+                    "preview": snip.get("preview") or "",
+                    "tags": snip.get("tags") or [],
+                    "kind": snip.get("kind") or "",
+                    "count": count,
+                    "package": bool(snip.get("package")),
+                    "has_vars": bool(snip.get("has_vars")),
+                }
+            )
+        return {"items": items, "query": q}
+
     def stats(self, period: str = "all", count: int = 20) -> dict[str, Any]:
         period = period if period in STATS_PERIODS else "all"
         count = max(1, min(int(count or 20), 100))
@@ -1233,13 +1446,21 @@ class Store:
         except Exception as exc:  # noqa: BLE001
             error = str(exc)
         snippets, _errors = collect_snippets(self.config_dir)
+        espanso_counts = {row["trigger"]: row["count"] for row in parsed["top"]}
+        local_counts = self._local_usage()
+        merged = dict(espanso_counts)
+        for trig, cnt in local_counts.items():
+            merged[trig] = merged.get(trig, 0) + cnt
+        top_items = [{"trigger": trig, "count": cnt} for trig, cnt in merged.items() if cnt > 0]
+        top_items.sort(key=lambda row: (-row["count"], fold_search(row["trigger"])))
+        local_total = sum(local_counts.values())
         return {
             "enabled": enabled,
             "period": period,
             "count": count,
-            "total": parsed["total"],
-            "unique": parsed["unique"],
-            "top": match_stats_to_snippets(parsed["top"], snippets),
+            "total": int(parsed["total"]) + local_total,
+            "unique": len(merged),
+            "top": match_stats_to_snippets(top_items[:count], snippets),
             "error": error,
         }
 
@@ -1265,6 +1486,10 @@ class Store:
 
 
 STORE: Store | None = None
+WINDOW_OPEN = False
+MAIN_WINDOW: Any = None
+QUICK_WINDOW: Any = None
+QUICK_VISIBLE = False
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -1274,17 +1499,23 @@ class Handler(SimpleHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:
         sys.stderr.write("%s - %s\n" % (self.address_string(), fmt % args))
 
+    def end_headers(self) -> None:
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        super().end_headers()
+
     def _json(self, code: int, payload: Any) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
     def _read_json(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length") or 0)
+        if length > 2_000_000:
+            raise ValueError("Слишком большой запрос")
         raw = self.rfile.read(length) if length else b"{}"
         if not raw:
             return {}
@@ -1292,6 +1523,14 @@ class Handler(SimpleHTTPRequestHandler):
         if not isinstance(data, dict):
             raise ValueError("Ожидался JSON-объект")
         return data
+
+    def _check_origin(self) -> bool:
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        parsed = urlparse(origin)
+        host = (parsed.hostname or "").lower()
+        return parsed.scheme in {"http", "https"} and host in {"127.0.0.1", "localhost", "::1"}
 
     def _error(self, exc: Exception) -> None:
         if isinstance(exc, IndexError):
@@ -1307,6 +1546,11 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
+        if parsed.path in ("/quick", "/quick/"):
+            self.path = "/quick.html"
+        if parsed.path.startswith("/api/") and self.client_address[0] not in {"127.0.0.1", "::1", "::ffff:127.0.0.1"}:
+            self._json(403, {"error": "Доступ разрешён только локально"})
+            return
         if parsed.path == "/api/status":
             try:
                 assert STORE is not None
@@ -1323,6 +1567,16 @@ class Handler(SimpleHTTPRequestHandler):
                 scope = (qs.get("scope") or ["all"])[0]
                 tag = (qs.get("tag") or [""])[0]
                 self._json(200, STORE.snippets(query, file_id, scope, tag))
+            except Exception as exc:  # noqa: BLE001
+                self._error(exc)
+            return
+        if parsed.path == "/api/quick":
+            try:
+                assert STORE is not None
+                qs = parse_qs(parsed.query)
+                query = (qs.get("q") or [""])[0]
+                limit = int((qs.get("limit") or ["30"])[0])
+                self._json(200, STORE.quick(query, limit))
             except Exception as exc:  # noqa: BLE001
                 self._error(exc)
             return
@@ -1356,6 +1610,23 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 self._error(exc)
             return
+        if parsed.path == "/api/commands":
+            try:
+                qs = parse_qs(parsed.query)
+                query = (qs.get("q") or [""])[0].strip().lower().replace("ё", "е")
+                kind = (qs.get("type") or ["all"])[0].strip().lower()
+                items = load_commands()
+                if kind in COMMAND_TYPES:
+                    items = [cmd for cmd in items if cmd["type"] == kind]
+                if query:
+                    items = [
+                        cmd for cmd in items
+                        if query in f"{cmd['title']} {cmd['command']} {cmd['description']} {cmd['type']}".lower().replace("ё", "е")
+                    ]
+                self._json(200, {"commands": sorted_commands(items)})
+            except Exception as exc:  # noqa: BLE001
+                self._error(exc)
+            return
         if parsed.path == "/api/themes":
             try:
                 saved = load_json_file(themes_path(), {"themes": []})
@@ -1386,6 +1657,9 @@ class Handler(SimpleHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         try:
+            if not self._check_origin():
+                self._json(403, {"error": "Недопустимый источник запроса"})
+                return
             assert STORE is not None
             payload = self._read_json()
             if parsed.path == "/api/snippet":
@@ -1397,8 +1671,35 @@ class Handler(SimpleHTTPRequestHandler):
             if parsed.path == "/api/reload":
                 self._json(200, STORE.reload_espanso())
                 return
+            if parsed.path == "/api/window/focus":
+                # сервер ответил => экземпляр уже запущен; поднимаем его окно
+                focus_app_window()
+                self._json(200, {"ok": True})
+                return
+            if parsed.path == "/api/usage":
+                triggers = payload.get("triggers")
+                if not isinstance(triggers, list) or not triggers:
+                    file_id = str(payload.get("file") or "")
+                    index = int(payload.get("index", -1))
+                    snip = STORE.get_snippet(file_id, index)
+                    triggers = list(snip.get("all_triggers") or [])
+                    if snip.get("regex"):
+                        triggers.append(str(snip["regex"]))
+                STORE.record_usage([str(t) for t in triggers])
+                self._json(200, {"ok": True})
+                return
+            if parsed.path == "/api/window/quick":
+                open_quick_palette()
+                self._json(200, {"ok": True})
+                return
             if parsed.path == "/api/stats/enable":
                 self._json(200, STORE.enable_stats())
+                return
+            if parsed.path == "/api/snippet/tags":
+                file_id = str(payload.get("file") or "")
+                if not file_id or payload.get("index") is None:
+                    raise ValueError("Не указан сниппет")
+                self._json(200, STORE.set_snippet_tags(file_id, int(payload["index"]), payload.get("tags"), payload.get("tag_meta")))
                 return
             if parsed.path == "/api/tags/meta":
                 name = str(payload.get("name") or "").strip()
@@ -1408,6 +1709,26 @@ class Handler(SimpleHTTPRequestHandler):
                 meta[name] = normalize_tag_meta(payload, name)
                 save_tag_meta(meta)
                 self._json(200, {"name": name, "meta": meta[name], "tag_meta": meta})
+                return
+            if parsed.path == "/api/commands":
+                payload.pop("id", None)
+                item = normalize_command(payload)
+                if item is None:
+                    raise ValueError("Введите название или команду")
+                items = load_commands()
+                items.append(item)
+                save_commands(items)
+                self._json(200, {"command": item, "commands": sorted_commands(items)})
+                return
+            if parsed.path == "/api/commands/copy":
+                cid = str(payload.get("id") or "")
+                items = load_commands()
+                target = next((cmd for cmd in items if cmd["id"] == cid), None)
+                if target is None:
+                    raise ValueError("Команда не найдена")
+                target["count"] = int(target.get("count") or 0) + 1
+                save_commands(items)
+                self._json(200, {"command": target, "commands": sorted_commands(items)})
                 return
             if parsed.path == "/api/themes":
                 theme = normalize_theme(payload, fallback_name=str(payload.get("name") or "custom"))
@@ -1427,7 +1748,27 @@ class Handler(SimpleHTTPRequestHandler):
     def do_PUT(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         try:
+            if not self._check_origin():
+                self._json(403, {"error": "Недопустимый источник запроса"})
+                return
             assert STORE is not None
+            if parsed.path == "/api/commands":
+                payload = self._read_json()
+                cid = str(payload.get("id") or "")
+                item = normalize_command(payload)
+                if item is None:
+                    raise ValueError("Введите название или команду")
+                items = load_commands()
+                idx = next((i for i, cmd in enumerate(items) if cmd["id"] == cid), -1)
+                if idx < 0:
+                    raise ValueError("Команда не найдена")
+                item["id"] = cid
+                item["count"] = int(items[idx].get("count") or 0)
+                item["created"] = items[idx].get("created") or item["created"]
+                items[idx] = item
+                save_commands(items)
+                self._json(200, {"command": item, "commands": sorted_commands(items)})
+                return
             if parsed.path != "/api/snippet":
                 self._json(404, {"error": "Неизвестный метод"})
                 return
@@ -1441,7 +1782,20 @@ class Handler(SimpleHTTPRequestHandler):
     def do_DELETE(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         try:
+            if not self._check_origin():
+                self._json(403, {"error": "Недопустимый источник запроса"})
+                return
             assert STORE is not None
+            if parsed.path == "/api/commands":
+                qs = parse_qs(parsed.query)
+                cid = (qs.get("id") or [""])[0]
+                items = load_commands()
+                remaining = [cmd for cmd in items if cmd["id"] != cid]
+                if len(remaining) == len(items):
+                    raise ValueError("Команда не найдена")
+                save_commands(remaining)
+                self._json(200, {"ok": True, "commands": sorted_commands(remaining)})
+                return
             if parsed.path != "/api/snippet":
                 self._json(404, {"error": "Неизвестный метод"})
                 return
@@ -1455,17 +1809,417 @@ class Handler(SimpleHTTPRequestHandler):
             self._error(exc)
 
 
-def wait_and_open(url: str) -> None:
-    time.sleep(0.4)
-    webbrowser.open(url)
+def copy_to_clipboard(text: str) -> bool:
+    candidates: list[list[str]] = []
+    if sys.platform == "darwin":
+        candidates.append(["pbcopy"])
+    else:
+        if shutil.which("wl-copy"):
+            candidates.append(["wl-copy"])
+        if shutil.which("xclip"):
+            candidates.append(["xclip", "-selection", "clipboard"])
+        if shutil.which("xsel"):
+            candidates.append(["xsel", "--clipboard", "--input"])
+    for cmd in candidates:
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=text.encode("utf-8"),
+                capture_output=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return False
+
+
+def _show_window(win: Any) -> bool:
+    if win is None:
+        return False
+    # pywebview сам маршалит show()/restore() в главный GUI-поток:
+    # на macOS BrowserView.show() вызывает makeKeyAndOrderFront_ и activateIgnoringOtherApps_.
+    try:
+        win.restore()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        win.show()
+    except Exception:  # noqa: BLE001
+        pass
+    return True
+
+
+def _position_quick_window(win: Any) -> None:
+    """Центрируем палитру по горизонтали, чуть выше центра экрана."""
+    try:
+        if sys.platform == "darwin":
+            from webview.platforms.cocoa import AppHelper, AppKit
+
+            def place() -> None:
+                frame = AppKit.NSScreen.mainScreen().frame()
+                x = round(frame.origin.x + (frame.size.width - 620) / 2)
+                y = round(frame.size.height * 0.16)
+                win.move(x, y)
+
+            AppHelper.callAfter(place)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def open_quick_palette() -> bool:
+    global QUICK_WINDOW, QUICK_VISIBLE
+    if not WINDOW_OPEN or QUICK_WINDOW is None:
+        return False
+    _position_quick_window(QUICK_WINDOW)
+    ok = _show_window(QUICK_WINDOW)
+    QUICK_VISIBLE = True
+    try:
+        QUICK_WINDOW.evaluate_js("window.quickOpen && window.quickOpen()")
+    except Exception:  # noqa: BLE001
+        pass
+    return ok
+
+
+def is_quick_visible() -> bool:
+    if QUICK_WINDOW is None:
+        return False
+    native = getattr(QUICK_WINDOW, "native", None)
+    if native is not None and hasattr(native, "isVisible"):
+        try:
+            return bool(native.isVisible())
+        except Exception:  # noqa: BLE001
+            pass
+    return QUICK_VISIBLE
+
+
+def toggle_quick_palette() -> bool:
+    global QUICK_VISIBLE
+    if is_quick_visible():
+        try:
+            QUICK_WINDOW.hide()
+        except Exception:  # noqa: BLE001
+            return False
+        QUICK_VISIBLE = False
+        return True
+    return open_quick_palette()
+
+
+class DesktopApi:
+    """Методы, доступные из JS нативного окна через window.pywebview.api."""
+
+    def copy(self, text: str) -> bool:
+        return copy_to_clipboard(text)
+
+    def hide_quick(self) -> bool:
+        global QUICK_VISIBLE
+        if QUICK_WINDOW is not None:
+            try:
+                QUICK_WINDOW.hide()
+            except Exception:  # noqa: BLE001
+                return False
+        QUICK_VISIBLE = False
+        return True
+
+    def show_main(self) -> bool:
+        self.hide_quick()
+        return focus_app_window()
+
+    def open_editor(self, file: str, index: int) -> bool:
+        focus_app_window()
+        if QUICK_WINDOW is not None:
+            try:
+                QUICK_WINDOW.hide()
+            except Exception:  # noqa: BLE001
+                pass
+        if MAIN_WINDOW is not None:
+            try:
+                js = f"window.openQuickItem && window.openQuickItem({json.dumps(file)}, {int(index)})"
+                MAIN_WINDOW.evaluate_js(js)
+            except Exception:  # noqa: BLE001
+                pass
+        return True
+
+
+def focus_app_window() -> bool:
+    global WINDOW_OPEN
+    if not WINDOW_OPEN:
+        return False
+    try:
+        import webview
+    except ImportError:
+        return False
+    windows = getattr(webview, "windows", None) or []
+    win = MAIN_WINDOW or (windows[-1] if windows else None)
+    return _show_window(win)
+
+
+HOTKEY_GLOBAL: Any = None  # держим ссылки, чтобы сборщик мусора не удалил callback
+HOTKEY_QUEUE = queue.Queue()
+HOTKEY_PUMP_STARTED = False
+
+
+def register_global_hotkey(callback: Any) -> Any:
+    """Глобальная комбинация ⌥⌘E на macOS через Carbon (без прав доступности).
+
+    Возвращает функцию отмены регистрации или None, если зарегистрировать не удалось.
+    """
+    global HOTKEY_GLOBAL
+    if sys.platform != "darwin":
+        return None
+    try:
+        from ctypes import CFUNCTYPE, Structure, byref, c_int32, c_uint32, c_void_p
+
+        class HotKeyID(Structure):
+            _fields_ = [("signature", c_uint32), ("id", c_uint32)]
+
+        class EventTypeSpec(Structure):
+            _fields_ = [("eventClass", c_uint32), ("eventKind", c_uint32)]
+
+        carbon = ctypes.CDLL("/System/Library/Frameworks/Carbon.framework/Carbon")
+        carbon.GetApplicationEventTarget.restype = c_void_p
+        carbon.InstallEventHandler.argtypes = [c_void_p, c_void_p, c_uint32, c_void_p, c_void_p, c_void_p]
+        carbon.InstallEventHandler.restype = c_int32
+        carbon.RegisterEventHotKey.argtypes = [c_uint32, c_uint32, HotKeyID, c_void_p, c_uint32, c_void_p]
+        carbon.RegisterEventHotKey.restype = c_int32
+        carbon.UnregisterEventHotKey.argtypes = [c_void_p]
+        carbon.RemoveEventHandler.argtypes = [c_void_p]
+
+        handler_type = CFUNCTYPE(c_int32, c_void_p, c_void_p, c_void_p)
+
+        def on_hotkey(_call_ref, _event_ref, _data):
+            # Внутри Carbon-обработчика нельзя трогать AppKit/WKWebView —
+            # при активации из фона это приводит к жёсткому крашу. Только очередь.
+            HOTKEY_QUEUE.put(callback)
+            return 0  # noErr
+
+        cb = handler_type(on_hotkey)
+        # kEventClassKeyboard = 'keyb' (0x6B657962), kEventHotKeyPressed = 5
+        spec = (EventTypeSpec * 1)(EventTypeSpec(0x6B657962, 5))
+        target = carbon.GetApplicationEventTarget()
+        handler_ref = c_void_p()
+        if carbon.InstallEventHandler(target, cb, 1, spec, None, byref(handler_ref)) != 0:
+            return None
+
+        hotkey_ref = c_void_p()
+        # keyCode 14 = 'E', 49 = Space; optionKey (0x0800) + cmdKey (0x0100)
+        # Регистрируем эксклюзивно: если ⌥⌘E занят другим приложением, пробуем ⌥⌘Пробел.
+        combos = [(14, "⌥⌘E"), (49, "⌥⌘Space")]
+        err = -1
+        chosen = ""
+        for keycode, label in combos:
+            for options in (1, 0):  # kEventHotKeyExclusive, затем обычная регистрация
+                err = carbon.RegisterEventHotKey(
+                    keycode, 0x0800 | 0x0100, HotKeyID(0x45535053, 1), target, options, byref(hotkey_ref)
+                )
+                if err == 0:
+                    chosen = label
+                    break
+            if err == 0:
+                break
+        if err != 0:
+            carbon.RemoveEventHandler(handler_ref)
+            return None
+        print(f"Глобальный хоткей: {chosen}", file=sys.stderr, flush=True)
+
+        HOTKEY_GLOBAL = (cb, handler_ref, hotkey_ref)
+
+        def unregister() -> None:
+            global HOTKEY_GLOBAL
+            try:
+                carbon.UnregisterEventHotKey(hotkey_ref)
+                carbon.RemoveEventHandler(handler_ref)
+            except Exception:  # noqa: BLE001
+                pass
+            HOTKEY_GLOBAL = None
+
+        start_hotkey_pump()
+        return unregister
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def start_hotkey_pump() -> None:
+    """Доставляет нажатия хоткея из Carbon-потока в главный GUI-поток через AppHelper."""
+    global HOTKEY_PUMP_STARTED
+    if HOTKEY_PUMP_STARTED or sys.platform != "darwin":
+        return
+    HOTKEY_PUMP_STARTED = True
+
+    def pump() -> None:
+        while True:
+            callback = HOTKEY_QUEUE.get()
+            try:
+                time.sleep(0.02)
+                # Обработчик только ставит GUI-задачи через pywebview (внутри — AppHelper.callAfter),
+                # поэтому вызываем его из фонового потока, не влезая в главный цикл Carbon.
+                callback()
+            except Exception as exc:  # noqa: BLE001
+                print("hotkey pump error:", exc, flush=True)
+
+    threading.Thread(target=pump, daemon=True, name="hotkey-pump").start()
+
+
+def open_desktop_window(url: str, quick: bool = False) -> None:
+    global WINDOW_OPEN, MAIN_WINDOW, QUICK_WINDOW, QUICK_VISIBLE
+    try:
+        import webview
+    except ImportError as exc:
+        raise SystemExit("Не найден pywebview. Установите зависимость: pip install pywebview") from exc
+
+    WINDOW_OPEN = True
+    unregister_hotkey = None
+    try:
+        main_win = webview.create_window(
+            APP_NAME,
+            url=url,
+            js_api=DesktopApi(),
+            width=1120,
+            height=760,
+            min_size=(760, 520),
+            text_select=True,
+            background_color="#ececef",
+        )
+        MAIN_WINDOW = main_win
+        quick_win = webview.create_window(
+            "Быстрый поиск",
+            url=f"{url.rsplit('/', 1)[0]}/quick",
+            js_api=DesktopApi(),
+            width=620,
+            height=440,
+            min_size=(520, 320),
+            resizable=False,
+            frameless=True,
+            easy_drag=False,
+            on_top=True,
+            hidden=True,
+            text_select=True,
+            background_color="#1e1f24",
+        )
+        QUICK_WINDOW = quick_win
+        if sys.platform == "darwin":
+            try:
+                from webview.platforms.cocoa import AppHelper, AppKit
+
+                def style_quick() -> None:
+                    native = getattr(quick_win, "native", None)
+                    if native is None:
+                        return
+                    native.setTitlebarAppearsTransparent_(True)
+                    native.setTitleVisibility_(AppKit.NSWindowTitleHidden)
+                    native.setMovableByWindowBackground_(True)
+
+                AppHelper.callAfter(style_quick)
+            except Exception:  # noqa: BLE001
+                pass
+
+        def on_hotkey() -> None:
+            # Горячая клавиша: компактная палитра поверх активного приложения
+            print(f"Хоткей нажат → {'скрыть палитру' if is_quick_visible() else 'открыть палитру'}", flush=True)
+            if not toggle_quick_palette():
+                focus_app_window()
+
+        def setup_hotkey() -> None:
+            nonlocal unregister_hotkey
+            unregister_hotkey = register_global_hotkey(on_hotkey)
+            if unregister_hotkey is None and sys.platform == "darwin":
+                print("Не удалось зарегистрировать глобальный хоткей ⌥⌘E / ⌥⌘Space.", file=sys.stderr, flush=True)
+
+        if sys.platform == "darwin":
+            from webview.platforms.cocoa import AppHelper
+
+            AppHelper.callAfter(setup_hotkey)
+        else:
+            setup_hotkey()
+        if quick:
+            threading.Timer(1.2, open_quick_palette).start()
+
+        def exit_when_no_windows() -> None:
+            time.sleep(0.5)  # даём GUI создать окно
+            while getattr(webview, "windows", None):
+                time.sleep(0.2)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(0)
+
+        threading.Thread(target=exit_when_no_windows, daemon=True).start()
+        webview.start(
+            private_mode=False,
+            storage_path=str(app_data_dir() / "webview"),
+            icon=str(STATIC_DIR / "icon.png"),
+        )
+    except Exception as exc:  # noqa: BLE001
+        hint = (
+            "На Linux нужны системные пакеты WebKitGTK: "
+            "Debian/Ubuntu — python3-gi gir1.2-webkit2-4.1, "
+            "Fedora — python3-gobject webkit2gtk4.1, "
+            "Arch — python-gobject webkit2gtk."
+            if sys.platform != "darwin"
+            else "Проверьте установку pywebview и доступ к WKWebView."
+        )
+        raise SystemExit(f"Не удалось открыть нативное окно: {exc}\n{hint}") from exc
+    finally:
+        if unregister_hotkey is not None:
+            unregister_hotkey()
+        MAIN_WINDOW = None
+        QUICK_WINDOW = None
+        QUICK_VISIBLE = False
+        WINDOW_OPEN = False
+
+
+def focus_existing_instance(port: int, quick: bool = False) -> bool:
+    path = "/api/window/quick" if quick else "/api/window/focus"
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"{}", method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=1.5) as resp:
+            return json.loads(resp.read().decode("utf-8")).get("ok") is True
+    except (urllib.error.URLError, ValueError, TimeoutError, OSError):
+        return False
+
+
+def hotkey_listener() -> None:
+    """Опциональный фоновый слушатель ⌥⌘E без окна и без иконки в Dock."""
+    if sys.platform != "darwin":
+        raise SystemExit("Режим --hotkey-listener поддерживается только на macOS")
+    import AppKit
+
+    app = AppKit.NSApplication.sharedApplication()
+    app.setActivationPolicy_(1)  # NSApplicationAccessory — без Dock-иконки
+
+    def launch() -> None:
+        def run() -> None:
+            launcher = Path.home() / ".local" / "bin" / "espanso-snippets"
+            cmd = [str(launcher), "--quick"] if launcher.exists() else [sys.executable, str(Path(__file__).resolve()), "--quick"]
+            try:
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+
+        threading.Thread(target=run, daemon=True).start()
+
+    if register_global_hotkey(launch) is None:
+        raise SystemExit("Не удалось зарегистрировать ⌥⌘E (возможно, комбинация занята)")
+    print(f"{APP_NAME}: слушатель ⌥⌘E запущен", flush=True)
+    app.run()
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Редактор сниппетов Espanso")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--config-dir", default="")
-    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--quick", action="store_true", help="Сразу открыть компактную палитру поиска")
+    parser.add_argument(
+        "--hotkey-listener",
+        action="store_true",
+        help="Фоновый слушатель ⌥⌘E без окна (опционально, для автозапуска на macOS)",
+    )
     args = parser.parse_args()
+
+    if args.hotkey_listener:
+        hotkey_listener()
+        return
 
     config_dir = Path(args.config_dir).expanduser().resolve() if args.config_dir else detect_config_dir()
     global STORE
@@ -1482,19 +2236,28 @@ def main() -> None:
             break
         except OSError as exc:
             last_error = exc
+            if candidate == port and focus_existing_instance(port, quick=args.quick):
+                print(f"{APP_NAME} уже запущен, окно активировано.", flush=True)
+                return
     if httpd is None:
         raise SystemExit(f"Не удалось занять порт: {last_error}")
 
     url = f"http://{host}:{port}/"
     print(f"{APP_NAME}: {url}", flush=True)
     print(f"Конфиг Espanso: {config_dir}", flush=True)
-    if not args.no_browser:
-        threading.Thread(target=wait_and_open, args=(url,), daemon=True).start()
+
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
     try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        print("\nОстановлено")
+        open_desktop_window(url, quick=args.quick)
+    finally:
+        httpd.shutdown()
         httpd.server_close()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        # pywebview/pyobjc могут оставлять свои потоки после закрытия окна —
+        # принудительно завершаем процесс, чтобы не оставался фоновый python.
+        os._exit(0)
 
 
 if __name__ == "__main__":

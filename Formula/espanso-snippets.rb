@@ -1,7 +1,7 @@
 class EspansoSnippets < Formula
-  desc "Terminal-style editor for Espanso snippets"
-  homepage "https://github.com/pokaneprishel/espanso-snippets"
-  head "https://github.com/pokaneprishel/espanso-snippets.git", branch: "main"
+  desc "Editor for Espanso snippets"
+  homepage "https://gitlab.com/sprnthost-ru-group/espanso-snippets-sph"
+  head "https://gitlab.com/sprnthost-ru-group/espanso-snippets-sph.git", branch: "main"
 
   depends_on "python@3.12"
 
@@ -11,7 +11,17 @@ class EspansoSnippets < Formula
     system libexec/".venv/bin/pip", "install", "-r", libexec/"requirements.txt"
     (bin/"espanso-snippets").write <<~EOS
       #!/bin/bash
-      exec "#{libexec}/.venv/bin/python" "#{libexec}/server.py" "$@"
+      set -euo pipefail
+      PY="#{libexec}/.venv/bin/python"
+      SRV="#{libexec}/server.py"
+      PORT=17865
+      ACTION="focus"
+      if [[ "\${1:-}" == "--quick" ]]; then ACTION="quick"; fi
+      URL="http://127.0.0.1:\${PORT}/api/window/\${ACTION}"
+      if "\$PY" -c "import urllib.request; urllib.request.urlopen(urllib.request.Request('\$URL', data=b'{}', method='POST'), timeout=0.6)" >/dev/null 2>&1; then
+        exit 0
+      fi
+      exec "\$PY" "\$SRV" --port "\$PORT" "\$@"
     EOS
   end
 

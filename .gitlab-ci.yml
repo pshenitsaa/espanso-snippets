@@ -1,0 +1,16 @@
+stages:
+  - check
+
+syntax:
+  stage: check
+  image: python:3.12-slim
+  before_script:
+    - apt-get update && apt-get install -y --no-install-recommends nodejs bash
+    - python -m pip install --upgrade pip
+    - pip install -r requirements.txt
+  script:
+    - python -m py_compile server.py
+    - node --check static/app.js
+    - node --check static/quick.js
+    - node --check static/themes.js
+    - bash -n install.sh uninstall.sh run.sh get.sh

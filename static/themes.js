@@ -175,21 +175,29 @@ function contrastInk(color) {
   return luma > 0.62 ? "#111827" : "#ffffff";
 }
 
+function safeColor(value, fallback) {
+  const color = String(value || "").trim();
+  if (/^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(color)) return color;
+  if (/^(?:rgba?|hsla?)\([0-9.,%\s]+\)$/i.test(color)) return color;
+  if (/^[a-z]{3,20}$/i.test(color)) return color;
+  return fallback;
+}
+
 function applyTheme(theme) {
   const c = themeColors(theme);
   const root = document.documentElement;
-  const bg = c.background || c.bg || "#f4f6f8";
-  const ink = c.foreground || c.ink || "#1f2933";
-  const accent = c.accent || c.light_green || c.green || "#2563eb";
-  const muted = c.muted || c.light_black || c.white || "#667085";
-  const panel = c.panel || c.black || bg;
-  const line = c.line || c.selection || muted;
-  const danger = c.danger || c.light_red || c.red || "#ff6b6b";
-  const warn = c.warn || c.light_brown || c.brown || "#e6c15a";
-  const prompt = c.prompt || c.accent || c.light_green || accent;
-  const titlebar = c.titlebar || c.panel || c.black || panel;
-  const inputBg = c.inputBg || bg;
-  const selection = c.selection || accent;
+  const bg = safeColor(c.background || c.bg, "#f4f6f8");
+  const ink = safeColor(c.foreground || c.ink, "#1f2933");
+  const accent = safeColor(c.accent || c.light_green || c.green, "#2563eb");
+  const muted = safeColor(c.muted || c.light_black || c.white, "#667085");
+  const panel = safeColor(c.panel || c.black, bg);
+  const line = safeColor(c.line || c.selection, muted);
+  const danger = safeColor(c.danger || c.light_red || c.red, "#ff6b6b");
+  const warn = safeColor(c.warn || c.light_brown || c.brown, "#e6c15a");
+  const prompt = safeColor(c.prompt || c.accent || c.light_green, accent);
+  const titlebar = safeColor(c.titlebar || c.panel || c.black, panel);
+  const inputBg = safeColor(c.inputBg, bg);
+  const selection = safeColor(c.selection, accent);
   root.style.setProperty("--bg", bg);
   root.style.setProperty("--panel", panel);
   root.style.setProperty("--ink", ink);

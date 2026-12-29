@@ -20,6 +20,12 @@ const state = {
   stats: null,
   editorOpen: false,
   searchIndex: 0,
+  tagPicker: null,
+  preview: null,
+  commands: [],
+  commandFilter: "all",
+  commandDraft: null,
+  commandDirty: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -172,9 +178,35 @@ function snippetRow({ file, index, rank, title, preview, badges, tags, used, ext
     <div class="row-actions">
       ${used ? `<div class="count-badge">${used} ${ruPlural(used, "раз", "раза", "раз")}</div>` : ""}
       <button type="button" class="primary copy-btn" data-copy ${canOpen ? "" : "disabled"}>Копировать</button>
+      <button type="button" class="ghost" data-preview ${canOpen ? "" : "disabled"}>Предпросмотр</button>
+      <button type="button" class="ghost" data-tag ${canOpen ? "" : "disabled"}>Тег</button>
       <button type="button" class="ghost" data-edit ${canOpen ? "" : "disabled"}>Изменить</button>
     </div>
   </div>`;
+}
+
+async function writeClipboard(text) {
+  try {
+    if (window.pywebview?.api?.copy && (await window.pywebview.api.copy(text))) return;
+  } catch {
+    // нативный мост недоступен — пробуем браузерный API
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    return;
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    let ok = false;
+    try {
+      ok = document.execCommand("copy");
+    } finally {
+      area.remove();
+    }
+    if (!ok) throw new Error("Не удалось скопировать в буфер обмена");
+  }
 }
 
 async function copySnippet(file, index) {
@@ -182,18 +214,159 @@ async function copySnippet(file, index) {
   if (!snip) {
     snip = await api(`/api/snippet?file=${encodeURIComponent(file)}&index=${index}`);
   }
-  const text = snippetBody(snip);
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const area = document.createElement("textarea");
-    area.value = text;
-    document.body.appendChild(area);
-    area.select();
-    document.execCommand("copy");
-    area.remove();
-  }
+  await writeClipboard(snippetBody(snip));
+  api("/api/usage", { method: "POST", body: JSON.stringify({ file: snip.file, index: snip.index }) }).catch(() => {});
   toast(`Скопировано: ${triggerLabel(snip)}`);
+}
+
+function commandKindHtml(kind) {
+  const labels = { bash: "BASH", sql: "SQL", php: "PHP", python: "PYTHON", node: "NODE" };
+  const label = labels[kind] || String(kind || "cmd").toUpperCase();
+  const cls = labels[kind] ? kind : "";
+  return `<span class="command-kind ${cls}">${escapeHtml(label)}</span>`;
+}
+
+function commandRow(cmd, rank, active = false) {
+  const oneLine = String(cmd.command || "").replace(/\s+/g, " ").trim() || "Пустая команда";
+  return `<div class="snippet-item ${active ? "active" : ""}" data-command-id="${escapeAttr(cmd.id)}">
+    <button type="button" class="row-main" data-command-copy>
+      <div class="rank-badge">${escapeHtml(String(rank))}</div>
+      <div class="snippet-copy">
+        <strong>${commandKindHtml(cmd.type)}${escapeHtml(cmd.title)}</strong>
+        <code class="command-preview">${escapeHtml(oneLine)}</code>
+        ${cmd.description ? `<span>${escapeHtml(cmd.description)}</span>` : ""}
+      </div>
+    </button>
+    <div class="row-actions">
+      ${cmd.count ? `<div class="count-badge">${cmd.count} ${ruPlural(cmd.count, "раз", "раза", "раз")}</div>` : ""}
+      <button type="button" class="primary copy-btn" data-command-copy>Копировать</button>
+      <button type="button" class="ghost" data-command-edit>Изменить</button>
+      <button type="button" class="ghost" data-command-delete>Удалить</button>
+    </div>
+  </div>`;
+}
+
+function commandMatches(cmd, query) {
+  if (!query) return true;
+  const hay = `${cmd.title} ${cmd.command} ${cmd.description} ${cmd.type}`.toLowerCase().replaceAll("ё", "е");
+  return hay.includes(query);
+}
+
+function renderCommands() {
+  const q = $("search").value.trim().toLowerCase().replaceAll("ё", "е");
+  const items = state.commands.filter(
+    (cmd) => commandMatches(cmd, q) && (state.commandFilter === "all" || cmd.type === state.commandFilter)
+  );
+  $("commandCount").textContent = `${items.length} ${ruPlural(items.length, "команда", "команды", "команд")}`;
+  const list = $("commandList");
+  if (!items.length) {
+    list.innerHTML = `<div class="empty-card">${state.commands.length ? "Команды не найдены." : "Пока нет команд. Добавьте первую кнопкой «Новая команда»."}</div>`;
+    return;
+  }
+  list.innerHTML = items.map((cmd, i) => commandRow(cmd, i + 1)).join("");
+}
+
+async function loadCommands() {
+  const data = await api("/api/commands");
+  return data.commands || [];
+}
+
+async function copyCommand(id) {
+  const cmd = state.commands.find((c) => c.id === id);
+  if (!cmd) return;
+  await writeClipboard(cmd.command || "");
+  toast(`Скопировано: ${cmd.title}`);
+  try {
+    const data = await api("/api/commands/copy", { method: "POST", body: JSON.stringify({ id }) });
+    state.commands = data.commands || state.commands;
+    renderLists();
+  } catch (err) {
+    setError(err.message);
+  }
+}
+
+async function deleteCommand(id) {
+  const cmd = state.commands.find((c) => c.id === id);
+  if (!cmd || !confirm(`Удалить команду «${cmd.title}»?`)) return;
+  try {
+    const data = await api(`/api/commands?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    state.commands = data.commands || [];
+    state.commandDirty = false;
+    if (state.commandDraft?.id === id) closeCommandDrawer();
+    renderLists();
+    toast("Команда удалена");
+  } catch (err) {
+    setError(err.message);
+  }
+}
+
+function setCommandError(text) {
+  const el = $("commandErrorBanner");
+  if (!text) {
+    el.classList.add("hidden");
+    el.textContent = "";
+    return;
+  }
+  el.textContent = text;
+  el.classList.remove("hidden");
+}
+
+function openCommandDrawer() {
+  $("commandDrawer").classList.add("open");
+  $("commandDrawer").setAttribute("aria-hidden", "false");
+  $("commandDrawerBackdrop").classList.remove("hidden");
+}
+
+function closeCommandDrawer() {
+  if (state.commandDirty && !confirm("Есть несохранённые изменения. Закрыть редактор команды?")) return;
+  state.commandDirty = false;
+  $("commandDrawer").classList.remove("open");
+  $("commandDrawer").setAttribute("aria-hidden", "true");
+  $("commandDrawerBackdrop").classList.add("hidden");
+}
+
+function openCommandEditor(cmd = null) {
+  state.commandDraft = cmd ? { ...cmd } : null;
+  state.commandDirty = false;
+  setCommandError("");
+  $("commandEditorTitle").textContent = cmd ? "Изменить команду" : "Новая команда";
+  $("commandType").value = cmd?.type || "bash";
+  $("commandTitle").value = cmd?.title || "";
+  $("commandDescription").value = cmd?.description || "";
+  $("commandBody").value = cmd?.command || "";
+  $("deleteCommandBtn").classList.toggle("hidden", !cmd);
+  $("copyCommandBtn").classList.toggle("hidden", !cmd);
+  openCommandDrawer();
+  $("commandTitle").focus();
+}
+
+async function submitCommand(e) {
+  e.preventDefault();
+  setCommandError("");
+  const payload = {
+    type: $("commandType").value,
+    title: $("commandTitle").value.trim(),
+    description: $("commandDescription").value.trim(),
+    command: $("commandBody").value.trim(),
+  };
+  if (!payload.title && !payload.command) {
+    setCommandError("Введите название или текст команды");
+    return;
+  }
+  const editing = state.commandDraft;
+  try {
+    await api("/api/commands", {
+      method: editing ? "PUT" : "POST",
+      body: JSON.stringify(editing ? { ...payload, id: editing.id } : payload),
+    });
+    state.commandDirty = false;
+    state.commands = await loadCommands();
+    renderLists();
+    toast(editing ? "Команда обновлена" : "Команда добавлена");
+    closeCommandDrawer();
+  } catch (err) {
+    setCommandError(err.message);
+  }
 }
 
 function renderCatalog() {
@@ -301,31 +474,37 @@ function renderTop() {
 function renderSearch() {
   const list = $("searchList");
   const q = $("search").value.trim();
+  const qNorm = q.toLowerCase().replaceAll("ё", "е");
+  const commandHits = qNorm ? state.commands.filter((cmd) => commandMatches(cmd, qNorm)) : [];
+  const total = state.snippets.length + commandHits.length;
   $("searchCount").textContent = q
-    ? `${state.snippets.length} ${ruPlural(state.snippets.length, "сниппет", "сниппета", "сниппетов")} по запросу «${q}»`
+    ? `${total} ${ruPlural(total, "результат", "результата", "результатов")} по запросу «${q}»`
     : "Поиск по всем сниппетам";
-  if (!state.snippets.length) {
+  if (!total) {
     list.innerHTML = `<div class="empty-card">Ничего не найдено.</div>`;
     return;
   }
-  if (state.searchIndex >= state.snippets.length) state.searchIndex = 0;
-  list.innerHTML = state.snippets
-    .map((snip, i) => {
-      const badges = [];
-      if (snip.package) badges.push("пакет");
-      return snippetRow({
-        file: snip.file,
-        index: snip.index,
-        rank: i + 1,
-        title: triggerLabel(snip),
-        preview: snip.preview || snip.label || snip.file,
-        badges,
-        tags: snip.tags || [],
-        used: usageCount(snip),
-        active: i === state.searchIndex,
-      });
-    })
-    .join("");
+  if (state.searchIndex >= total) state.searchIndex = 0;
+  const snippetRows = state.snippets.map((snip, i) => {
+    const badges = [];
+    if (snip.package) badges.push("пакет");
+    return snippetRow({
+      file: snip.file,
+      index: snip.index,
+      rank: i + 1,
+      title: triggerLabel(snip),
+      preview: snip.preview || snip.label || snip.file,
+      badges,
+      tags: snip.tags || [],
+      used: usageCount(snip),
+      active: i === state.searchIndex,
+    });
+  });
+  const commandRows = commandHits.map((cmd, i) => {
+    const idx = state.snippets.length + i;
+    return commandRow(cmd, idx + 1, idx === state.searchIndex);
+  });
+  list.innerHTML = snippetRows.join("") + commandRows.join("");
 }
 
 function renderLists() {
@@ -333,11 +512,13 @@ function renderLists() {
   $("searchPanel").classList.toggle("hidden", !searching);
   $("homePanel").classList.toggle("hidden", searching || state.view !== "home");
   $("catalogPanel").classList.toggle("hidden", searching || state.view !== "catalog");
+  $("commandsPanel").classList.toggle("hidden", searching || state.view !== "commands");
   $("viewBar").classList.toggle("hidden", searching);
   if (searching) renderSearch();
   else {
-    renderTop();
-    renderCatalog();
+    if (state.view === "home") renderTop();
+    if (state.view === "catalog") renderCatalog();
+    renderCommands();
   }
 }
 
@@ -595,6 +776,7 @@ async function refreshStats() {
 }
 
 async function refresh(keepSelection = true) {
+  closePreview();
   const seq = ++state.searchSeq;
   state.status = await api("/api/status");
   const searching = Boolean($("search").value.trim());
@@ -608,6 +790,8 @@ async function refresh(keepSelection = true) {
   state.duplicates = data.duplicates || {};
   state.allTags = data.tags || [];
   state.tagMeta = data.tag_meta || {};
+  state.commands = await loadCommands();
+  if (seq !== state.searchSeq) return;
   if (state.tag && !state.allTags.includes(state.tag)) {
     state.tag = "";
     return refresh(keepSelection);
@@ -761,10 +945,20 @@ function renderTagStyle() {
     .join("");
 }
 
+function renderTagSuggestions() {
+  const root = $("tagSuggest");
+  if (!root) return;
+  const unused = state.allTags.filter((tag) => !state.tags.includes(tag));
+  root.innerHTML = unused
+    .map((tag) => tagButtonHtml(tag, "", `data-pick-tag="${escapeAttr(tag)}"`))
+    .join("");
+}
+
 function renderTagEditor() {
   const root = $("tagEditor");
   if (!root) return;
   renderTagStyle();
+  renderTagSuggestions();
   if (!state.tags.length) {
     root.innerHTML = `<span class="hint">Тегов пока нет.</span>`;
     return;
@@ -833,6 +1027,135 @@ function addTagsFromInput() {
   renderTagEditor();
   renderTagFilter();
   state.dirty = true;
+}
+
+function addExistingTag(name) {
+  const tag = String(name || "").trim();
+  if (!tag || state.tags.includes(tag)) return;
+  state.tags.push(tag);
+  if (!state.tagMeta[tag]) {
+    state.tagMeta[tag] = { color: state.tagDraft.color, symbol: state.tagDraft.symbol };
+  }
+  renderTagEditor();
+  state.dirty = true;
+}
+
+function closeTagPicker() {
+  state.tagPicker = null;
+  $("tagPicker")?.classList.add("hidden");
+}
+
+function renderTagPicker() {
+  const picker = state.tagPicker;
+  const list = $("tagPickerList");
+  if (!picker || !list) return;
+  if (!state.allTags.length) {
+    list.innerHTML = `<span class="hint">Готовых тегов пока нет.</span>`;
+    return;
+  }
+  list.innerHTML = state.allTags
+    .map((tag) => tagButtonHtml(tag, picker.tags.includes(tag) ? "active" : "", `data-toggle-tag="${escapeAttr(tag)}"`))
+    .join("");
+}
+
+function positionPopup(popup, anchor) {
+  const rect = anchor.getBoundingClientRect();
+  const top = Math.min(rect.bottom + 6, window.innerHeight - popup.offsetHeight - 8);
+  const left = Math.min(Math.max(8, rect.right - popup.offsetWidth), window.innerWidth - popup.offsetWidth - 8);
+  popup.style.top = `${Math.max(8, top)}px`;
+  popup.style.left = `${Math.max(8, left)}px`;
+}
+
+function closePreview() {
+  state.preview = null;
+  $("previewPopup")?.classList.add("hidden");
+}
+
+async function openPreview(file, index, anchor) {
+  const snip = await api(`/api/snippet?file=${encodeURIComponent(file)}&index=${index}`);
+  state.preview = snip;
+  closeTagPicker();
+  const badges = [];
+  const kindLabels = {
+    replace: "текст",
+    markdown: "Markdown",
+    html: "HTML",
+    form: "форма",
+    image_path: "картинка",
+  };
+  badges.push(kindLabels[snip.kind || "replace"] || snip.kind || "текст");
+  if (snip.package) badges.push("пакет");
+  if (snip.has_form) badges.push("форма");
+  if (snip.has_choice) badges.push("выбор");
+  if (snip.force_mode === "clipboard") badges.push("буфер");
+  if (snip.word) badges.push("слово");
+  if (snip.propagate_case) badges.push("регистр");
+  $("previewEyebrow").textContent = snip.file || "Предпросмотр";
+  $("previewTitle").textContent = triggerLabel(snip);
+  $("previewBadges").innerHTML = badgeHtml(badges) + tagMarksHtml(snip.tags || []);
+  $("previewBody").textContent = snippetBody(snip) || "(пусто)";
+  const meta = [];
+  if (snip.label) meta.push(snip.label);
+  if (snip.vars?.length) {
+    meta.push(`Переменные: ${snip.vars.map((v) => `${v.name || "?"} (${v.type || "?"})`).join(", ")}`);
+  }
+  $("previewMeta").textContent = meta.join(" · ");
+  const popup = $("previewPopup");
+  popup.classList.remove("hidden");
+  positionPopup(popup, anchor);
+}
+
+async function openTagPicker(file, index, anchor) {
+  const snip = await api(`/api/snippet?file=${encodeURIComponent(file)}&index=${index}`);
+  state.tagPicker = { file, index, tags: [...(snip.tags || [])] };
+  renderTagPicker();
+  closePreview();
+  const picker = $("tagPicker");
+  picker.classList.remove("hidden");
+  positionPopup(picker, anchor);
+  $("tagPickerInput").value = "";
+  $("tagPickerInput").focus();
+}
+
+async function savePickerTags() {
+  const picker = state.tagPicker;
+  if (!picker) return;
+  const saved = await api("/api/snippet/tags", {
+    method: "POST",
+    body: JSON.stringify({
+      file: picker.file,
+      index: picker.index,
+      tags: picker.tags,
+      tag_meta: Object.fromEntries(picker.tags.map((name) => [name, tagInfo(name)])),
+    }),
+  });
+  picker.tags = [...(saved.tags || [])];
+  await refresh(false);
+  renderTagPicker();
+}
+
+async function togglePickerTag(name) {
+  const picker = state.tagPicker;
+  if (!picker) return;
+  if (picker.tags.includes(name)) picker.tags = picker.tags.filter((tag) => tag !== name);
+  else picker.tags.push(name);
+  await savePickerTags();
+}
+
+async function addPickerTagFromInput() {
+  const picker = state.tagPicker;
+  const input = $("tagPickerInput");
+  if (!picker || !input) return;
+  const next = parseTagInput(input.value);
+  if (!next.length) return;
+  for (const tag of next) {
+    if (!picker.tags.includes(tag)) picker.tags.push(tag);
+    if (!state.tagMeta[tag]) {
+      state.tagMeta[tag] = { color: state.tagDraft.color, symbol: state.tagDraft.symbol };
+    }
+  }
+  input.value = "";
+  await savePickerTags();
 }
 
 function currentThemeName() {
@@ -922,12 +1245,34 @@ function bindListClicks(root) {
   root.addEventListener("click", (e) => {
     const row = e.target.closest(".snippet-item");
     if (!row) return;
+    if (row.dataset.commandId) {
+      if (e.target.closest("[data-command-edit]")) {
+        openCommandEditor(state.commands.find((c) => c.id === row.dataset.commandId));
+        return;
+      }
+      if (e.target.closest("[data-command-delete]")) {
+        deleteCommand(row.dataset.commandId);
+        return;
+      }
+      copyCommand(row.dataset.commandId).catch((err) => setError(err.message));
+      return;
+    }
     if (!row.dataset.file) {
       toast("Этого триггера уже нет среди сниппетов");
       return;
     }
     if (e.target.closest("[data-edit]")) {
       openSnippet(row.dataset.file, Number(row.dataset.index)).catch((err) => setError(err.message));
+      return;
+    }
+    const previewBtn = e.target.closest("[data-preview]");
+    if (previewBtn) {
+      openPreview(row.dataset.file, Number(row.dataset.index), previewBtn).catch((err) => setError(err.message));
+      return;
+    }
+    const tagBtn = e.target.closest("[data-tag]");
+    if (tagBtn) {
+      openTagPicker(row.dataset.file, Number(row.dataset.index), tagBtn).catch((err) => setError(err.message));
       return;
     }
     copySnippet(row.dataset.file, Number(row.dataset.index)).catch((err) => setError(err.message));
@@ -988,6 +1333,50 @@ function bind() {
   $("tagFilter").addEventListener("click", onTagFilter);
   $("tagNav").addEventListener("click", onTagFilter);
   $("addTagBtn").addEventListener("click", addTagsFromInput);
+  $("tagSuggest").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-pick-tag]");
+    if (!btn) return;
+    addExistingTag(btn.dataset.pickTag);
+  });
+  $("tagPicker").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-toggle-tag]");
+    if (!btn) return;
+    togglePickerTag(btn.dataset.toggleTag).catch((err) => setError(err.message));
+  });
+  $("tagPickerClose").addEventListener("click", closeTagPicker);
+  $("tagPickerAdd").addEventListener("click", () => {
+    addPickerTagFromInput().catch((err) => setError(err.message));
+  });
+  $("tagPickerInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === ",") {
+      e.preventDefault();
+      addPickerTagFromInput().catch((err) => setError(err.message));
+    }
+    if (e.key === "Escape") closeTagPicker();
+  });
+  $("previewClose").addEventListener("click", closePreview);
+  $("previewCopyBtn").addEventListener("click", () => {
+    const snip = state.preview;
+    if (!snip) return;
+    writeClipboard(snippetBody(snip)).then(
+      () => toast(`Скопировано: ${triggerLabel(snip)}`),
+      (err) => setError(err.message)
+    );
+  });
+  $("previewEditBtn").addEventListener("click", () => {
+    const snip = state.preview;
+    if (!snip) return;
+    closePreview();
+    openSnippet(snip.file, snip.index).catch((err) => setError(err.message));
+  });
+  document.addEventListener("click", (e) => {
+    if (state.tagPicker && !e.target.closest("#tagPicker") && !e.target.closest("[data-tag]")) {
+      closeTagPicker();
+    }
+    if (state.preview && !e.target.closest("#previewPopup") && !e.target.closest("[data-preview]")) {
+      closePreview();
+    }
+  });
   $("tagInput").addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === ",") {
       e.preventDefault();
@@ -1089,6 +1478,30 @@ function bind() {
   bindListClicks($("topList"));
   bindListClicks($("snippetList"));
   bindListClicks($("searchList"));
+  bindListClicks($("commandList"));
+  $("newCommandBtn").addEventListener("click", () => openCommandEditor());
+  $("commandTypeBar").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-command-type]");
+    if (!btn) return;
+    state.commandFilter = btn.dataset.commandType;
+    for (const chip of $("commandTypeBar").querySelectorAll("[data-command-type]")) {
+      chip.classList.toggle("active", chip.dataset.commandType === state.commandFilter);
+    }
+    renderLists();
+  });
+  $("commandForm").addEventListener("submit", submitCommand);
+  for (const id of ["commandType", "commandTitle", "commandDescription", "commandBody"]) {
+    $(id).addEventListener("input", () => { state.commandDirty = true; });
+    $(id).addEventListener("change", () => { state.commandDirty = true; });
+  }
+  $("closeCommandDrawerBtn").addEventListener("click", closeCommandDrawer);
+  $("commandDrawerBackdrop").addEventListener("click", closeCommandDrawer);
+  $("deleteCommandBtn").addEventListener("click", () => {
+    if (state.commandDraft) deleteCommand(state.commandDraft.id);
+  });
+  $("copyCommandBtn").addEventListener("click", () => {
+    if (state.commandDraft) copyCommand(state.commandDraft.id).catch((err) => setError(err.message));
+  });
   $("editorForm").addEventListener("submit", saveCurrent);
   $("editorForm").addEventListener("input", () => {
     state.dirty = true;
@@ -1096,7 +1509,7 @@ function bind() {
   $("kind").addEventListener("change", updateContentLabel);
   $("copyBtn").addEventListener("click", () => {
     const text = $("content").value;
-    navigator.clipboard.writeText(text).then(
+    writeClipboard(text).then(
       () => toast("Текст сниппета скопирован"),
       () => setError("Не удалось скопировать")
     );
@@ -1204,6 +1617,17 @@ function bind() {
 
   document.addEventListener("keydown", (e) => {
     const meta = e.metaKey || e.ctrlKey;
+    if (e.key === "Escape" && (state.preview || state.tagPicker)) {
+      e.preventDefault();
+      closePreview();
+      closeTagPicker();
+      return;
+    }
+    if (e.key === "Escape" && $("commandDrawer").classList.contains("open")) {
+      e.preventDefault();
+      closeCommandDrawer();
+      return;
+    }
     if (e.key === "Escape" && state.editorOpen) {
       e.preventDefault();
       closeDrawer();
@@ -1211,10 +1635,12 @@ function bind() {
     if (meta && e.key.toLowerCase() === "s") {
       e.preventDefault();
       if (!$("editorForm").classList.contains("hidden")) saveCurrent();
+      else if ($("commandDrawer").classList.contains("open")) $("commandForm").requestSubmit();
     }
     if (meta && e.key.toLowerCase() === "n") {
       e.preventDefault();
-      startNew();
+      if (state.view === "commands" && !$("search").value.trim()) openCommandEditor();
+      else startNew();
     }
     if (meta && e.key.toLowerCase() === "k") {
       e.preventDefault();
@@ -1238,11 +1664,16 @@ function bind() {
       if (e.key === "Enter" && document.activeElement === $("search")) {
         e.preventDefault();
         const row = rows[state.searchIndex] || rows[0];
-        if (row?.dataset.file) copySnippet(row.dataset.file, Number(row.dataset.index)).catch((err) => setError(err.message));
+        if (row?.dataset.commandId) copyCommand(row.dataset.commandId).catch((err) => setError(err.message));
+        else if (row?.dataset.file) copySnippet(row.dataset.file, Number(row.dataset.index)).catch((err) => setError(err.message));
       }
     }
   });
 }
+
+window.openQuickItem = (file, index) => {
+  openSnippet(file, index).catch((err) => setError(err.message));
+};
 
 bind();
 setView("home");

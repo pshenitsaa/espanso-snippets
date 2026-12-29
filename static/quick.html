@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Быстрый поиск</title>
+  <link rel="stylesheet" href="/quick.css?v=sec1" />
+</head>
+<body>
+  <div class="palette">
+    <div class="input-row">
+      <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.5-3.5"></path>
+      </svg>
+      <input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="Найти сниппет по триггеру, тексту или тегу..." />
+      <span class="kbd">⌥⌘E</span>
+    </div>
+    <div id="list" class="list"></div>
+    <div class="footer">
+      <span><kbd>↑</kbd><kbd>↓</kbd> выбор</span>
+      <span><kbd>↵</kbd> копировать</span>
+      <span><kbd>⌘↵</kbd> редактировать</span>
+      <span><kbd>esc</kbd> закрыть</span>
+      <span id="status" class="status"></span>
+    </div>
+  </div>
+  <script src="/quick.js?v=sec1"></script>
+</body>
+</html>

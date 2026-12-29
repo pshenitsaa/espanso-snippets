@@ -4,3 +4,11 @@ __pycache__/
 .DS_Store
 *.log
 static/AppIcon.iconset/
+
+# local data
+*.tmp
+theme-catalog.json
+tags.json
+tag-meta.json
+commands.json
+usage.json
