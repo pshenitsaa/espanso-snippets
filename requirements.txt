@@ -1,2 +1,2 @@
 ruamel.yaml>=0.18
-pywebview>=5.0
+pywebview>=6.0

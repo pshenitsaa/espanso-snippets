@@ -16,11 +16,6 @@ need() {
 }
 
 need python3
-if ! python3 -m venv --help >/dev/null 2>&1; then
-  echo "python3 cannot create a virtual environment."
-  echo "On Debian/Ubuntu install it with: sudo apt install python3-venv python3-pip"
-  exit 1
-fi
 
 if [[ "$OS" == "Darwin" ]]; then
   DEST="$HOME/Library/Application Support/Espanso Snippets/app"
@@ -46,8 +41,37 @@ else
   tar -C "$ROOT" --exclude '.venv' --exclude '__pycache__' --exclude '.git' -cf - . | tar -C "$DEST" -xf -
 fi
 
-python3 -m venv "$DEST/.venv"
-"$DEST/.venv/bin/pip" install -r "$DEST/requirements.txt"
+# Виртуальное окружение без sudo (--system-site-packages позволяет на Linux
+# использовать системный python3-gi, если он уже установлен).
+VENV_FLAGS=(--system-site-packages)
+if ! python3 -m venv "${VENV_FLAGS[@]}" "$DEST/.venv" 2>/dev/null; then
+  echo "Системный venv без ensurepip — ставлю pip напрямую в venv (без sudo)..."
+  rm -rf "$DEST/.venv"
+  if ! python3 -m venv --without-pip "${VENV_FLAGS[@]}" "$DEST/.venv"; then
+    echo "python3 не смог создать виртуальное окружение. Нужен Python 3.9+ с модулем venv."
+    exit 1
+  fi
+  GET_PIP="$DEST/get-pip.py"
+  python3 - "$GET_PIP" <<'PY'
+import sys, urllib.request
+req = urllib.request.Request("https://bootstrap.pypa.io/get-pip.py", headers={"User-Agent": "espanso-snippets-installer"})
+with urllib.request.urlopen(req, timeout=60) as resp:
+    open(sys.argv[1], "wb").write(resp.read())
+PY
+  "$DEST/.venv/bin/python" "$GET_PIP" --no-warn-script-location
+  rm -f "$GET_PIP"
+fi
+
+"$DEST/.venv/bin/python" -m pip install -r "$DEST/requirements.txt"
+
+if [[ "$OS" == "Linux" ]]; then
+  # Без sudo нельзя поставить системный WebKitGTK. Если его нет — используем Qt6/QtWebEngine
+  # из PyPI (PyQt6 ставится обычными wheel-пакетами в venv, sudo не нужен).
+  if ! "$DEST/.venv/bin/python" -c "import webview.platforms.gtk" >/dev/null 2>&1; then
+    echo "Системный WebKitGTK не найден — ставлю Qt6 backend в venv (без sudo)..."
+    "$DEST/.venv/bin/python" -m pip install "pywebview[qt]>=6.0"
+  fi
+fi
 
 LAUNCHER="$DEST/launch.sh"
 cat > "$LAUNCHER" <<EOF
@@ -185,7 +209,7 @@ else
 Type=Application
 Name=Espanso Snippets
 Comment=Editor for Espanso snippets
-Exec=$LAUNCHER
+Exec="$LAUNCHER"
 Icon=$DEST/static/icon.png
 Terminal=false
 Categories=Utility;

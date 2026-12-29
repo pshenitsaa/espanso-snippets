@@ -17,39 +17,42 @@ Espanso stores snippets as YAML. This app opens the current config, shows the mo
 - keep YAML comments
 - backup a file before each save
 
-## Install (GitLab)
+## Install (GitLab, без sudo)
 
-macOS and Linux — one command for work computers:
+Установка полностью пользовательская — `sudo` не требуется нигде (ни `apt`, ни запись в `/usr`).
+Всё ставится в домашнюю папку:
 
-```bash
-curl -fsSL https://gitlab.com/sprnthost-ru-group/espanso-snippets-sph/-/raw/main/get.sh | bash
-```
+- macOS: `~/Library/Application Support/Espanso Snippets/app` и `~/Applications/Espanso Snippets.app`
+- Linux: `~/.local/share/espanso-snippets` и `~/.local/bin/espanso-snippets`
 
-`get.sh` clones the repository from `DEFAULT_CLONE_URL` and runs `install.sh`.
-To point the bootstrap at another repository, set `ESPANSO_SNIPPETS_URL=<clone URL>`
-or `ESPANSO_SNIPPETS_REPO=OWNER/REPO` (GitHub by default).
+На машине нужны: Espanso, `python3` (3.9+), `curl`, доступ к `pypi.org`. Пакет `git` и модуль `python3-venv` **не обязательны** (скрипт умеет скачивать tar.gz-архив репозитория и поднимать pip без ensurepip). На Linux системный WebKitGTK тоже **не обязателен**: если его нет, установщик сам ставит Qt6 (`pywebview[qt]`) wheel-пакетами внутри venv — это нативное окно QtWebEngine, без браузера и без sudo.
 
-Or clone and install manually:
+### Видимость проекта в GitLab (что выбрать)
 
-```bash
-git clone https://gitlab.com/sprnthost-ru-group/espanso-snippets-sph.git
-cd espanso-snippets-sph
-./install.sh
-```
+- **Public** — проще всего для рассылки: код открыт, установка на любых рабочих компах без токенов одной командой:
+  ```bash
+  curl -fsSL https://gitlab.com/sprnthost-ru-group/espanso-snippets-sph/-/raw/main/get.sh | bash
+  ```
+- **Internal** — на gitlab.com виден **любому** залогиненному пользователю gitlab.com (не только вашей компании!), а анонимному `curl` всё равно нужен вход. Для внутреннего скрипта неудобно.
+- **Private** — видят только участники проекта. Самый безопасный вариант для кода компании. Для рабочих компов создайте отдельный read-only токен (не свой личный пароль):
+  - **Вариант A (без `git` и без sudo на рабочих компах):** Personal Access Token со scope `read_repository` (или Project Access Token с ролью Reporter + `read_repository`):
+    ```bash
+    T="<токен>"
+    curl -fsSL -H "PRIVATE-TOKEN: $T" \
+      "https://gitlab.com/api/v4/projects/sprnthost-ru-group%2Fespanso-snippets-sph/repository/files/get.sh/raw?ref=main" \
+      | ESPANSO_SNIPPETS_TOKEN="$T" bash
+    ```
+  - **Вариант B (Deploy Token через `git clone`, требует установленный `git`, sudo не нужен):**
+    `Settings → Repository → Deploy tokens → Add token`, scope `read_repository`:
+    ```bash
+    git clone --depth 1 "https://<username>:<deploy_token>@gitlab.com/sprnthost-ru-group/espanso-snippets-sph.git" /tmp/es-install \
+      && bash /tmp/es-install/install.sh
+    ```
 
-Homebrew (optional, macOS):
+### Обновление и удаление
 
-```bash
-brew install --HEAD https://gitlab.com/sprnthost-ru-group/espanso-snippets-sph.git
-```
-
-Linux also needs `git`, `curl`, the Python venv module (`python3-venv` on Debian/Ubuntu), and WebKitGTK for the native window:
-
-- Debian/Ubuntu: `sudo apt install python3-gi gir1.2-webkit2-4.1`
-- Fedora: `sudo dnf install python3-gobject webkit2gtk4.1`
-- Arch: `sudo pacman -S python-gobject webkit2gtk`
-
-The app is a native window only (WKWebView on macOS, WebKitGTK on Linux) — no browser is used.
+- Обновление: повторить команду установки — код и зависимости обновятся, сниппеты/команды/`usage.json` останутся на месте.
+- Удаление: `bash ~/.local/share/espanso-snippets/uninstall.sh` (Linux) или из папки `app` на macOS; пользовательские данные Espanso не удаляются.
 
 ## Local run
 
@@ -67,7 +70,7 @@ The app runs as a single native process with an embedded localhost server. Closi
 - File operations are restricted to YAML files inside the Espanso `match/` directory.
 - Remote theme downloads allow only public `https` URLs (with redirect/size limits) to reduce SSRF risk.
 - Command snippets are stored as text in app data (`~/Library/Application Support/Espanso Snippets/commands.json` on macOS, `~/.local/state/espanso-snippets/commands.json` on Linux) and are copied to clipboard only (not executed by the app).
-- Linux support uses the same code path as macOS (pywebview + WebKitGTK). Runtime deps: `python3-gi` + `gir1.2-webkit2-4.1` (Debian/Ubuntu naming).
+- Linux support uses the same code path as macOS (pywebview native window): WebKitGTK if present in the system, otherwise `pywebview[qt]` (Qt6 WebEngine) installed inside the app venv — works without `sudo`.
 
 ## Quick palette & global hotkey
 

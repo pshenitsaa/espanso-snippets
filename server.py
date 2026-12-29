@@ -2145,6 +2145,10 @@ def open_desktop_window(url: str, quick: bool = False) -> None:
             os._exit(0)
 
         threading.Thread(target=exit_when_no_windows, daemon=True).start()
+        if sys.platform != "darwin":
+            # QtWebEngine: на корпоративных Linux без прав sudo unprivileged userns часто выключен —
+            # без --no-sandbox окно остаётся пустым. Контент приложения локальный (127.0.0.1).
+            os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-dev-shm-usage")
         webview.start(
             private_mode=False,
             storage_path=str(app_data_dir() / "webview"),
@@ -2152,10 +2156,8 @@ def open_desktop_window(url: str, quick: bool = False) -> None:
         )
     except Exception as exc:  # noqa: BLE001
         hint = (
-            "На Linux нужны системные пакеты WebKitGTK: "
-            "Debian/Ubuntu — python3-gi gir1.2-webkit2-4.1, "
-            "Fedora — python3-gobject webkit2gtk4.1, "
-            "Arch — python-gobject webkit2gtk."
+            "На Linux окно работает через WebKitGTK (если есть в системе) либо через Qt6: "
+            "переустановите приложение — install.sh сам поставит pywebview[qt] в venv без sudo."
             if sys.platform != "darwin"
             else "Проверьте установку pywebview и доступ к WKWebView."
         )
