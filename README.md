@@ -97,6 +97,8 @@ Python 3 and Espanso are required.
 
 The app runs as a single native process with an embedded localhost server. Closing the window exits the process completely; launching again (by clicking the icon or running `espanso-snippets`) starts it fresh. If an instance is already open, clicking the icon again raises its window instead of starting a second copy. Optional flags: `--port`, `--config-dir`.
 
+При сохранении, удалении сниппета или создании файла приложение **автоматически перезапускает Espanso** (`espanso restart`, с fallback на `espanso start` / `systemctl --user restart espanso.service`), потому что на Linux файловый watcher Espanso часто пропускает новые файлы и атомарную перезапись. Если автоперезапуск не нужен, запустите с `ESPANSO_SNIPPETS_NO_AUTO_RESTART=1`. Если ваш Espanso использует нестандартный каталог конфигурации, укажите его через `ESPANSO_CONFIG_DIR=/путь/к/espanso` (или `--config-dir`).
+
 ## Security / Linux notes
 
 - The server binds to `127.0.0.1` only and accepts API mutations only from localhost origins.

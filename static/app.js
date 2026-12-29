@@ -861,7 +861,13 @@ async function saveCurrent(event) {
       await api(`/api/snippet?${qs.toString()}`, { method: "DELETE" });
     }
     state.dirty = false;
-    toast("Сохранено. Espanso подхватит файл.");
+    if (saved.espanso_reload_ok === false) {
+      toast("Сохранено в файл, но Espanso не перезапустился");
+      setError(`Файл сохранён, но Espanso не подхватил изменения: ${saved.espanso_reload_error || "не удалось перезапустить"}. Проверьте запуск Espanso или нажмите «Обновить Espanso».`);
+    } else {
+      setError("");
+      toast("Сохранено — Espanso перезапущен");
+    }
     state.selected = saved;
     state.creating = false;
     await refresh(false);
@@ -880,14 +886,20 @@ async function deleteCurrent() {
     index: String(state.selected.index),
   });
   for (const t of state.selected.all_triggers || []) qs.append("triggers", t);
-  await api(`/api/snippet?${qs.toString()}`, { method: "DELETE" });
+  const deleted = await api(`/api/snippet?${qs.toString()}`, { method: "DELETE" });
   state.selected = null;
   state.creating = false;
   state.dirty = false;
   $("editorForm").classList.add("hidden");
   $("emptyState").classList.remove("hidden");
   closeDrawer();
-  toast("Сниппет удалён");
+  if (deleted.espanso_reload_ok === false) {
+    toast("Удалено из файла, но Espanso не перезапустился");
+    setError(deleted.espanso_reload_error || "Espanso не перезапустился после удаления");
+  } else {
+    setError("");
+    toast("Сниппет удалён — Espanso обновлён");
+  }
   await refresh(false);
 }
 
@@ -1524,8 +1536,14 @@ function bind() {
   });
   $("reloadEspanso").addEventListener("click", async () => {
     try {
-      await api("/api/reload", { method: "POST", body: "{}" });
-      toast("Espanso перезапущен");
+      const res = await api("/api/reload", { method: "POST", body: "{}" });
+      if (res && res.ok === false) {
+        setError(`Espanso не перезапустился: ${res.stderr || res.stdout || "неизвестная ошибка"}`);
+        toast("Ошибка перезапуска Espanso");
+      } else {
+        setError("");
+        toast("Espanso перезапущен");
+      }
       await refresh(true);
     } catch (err) {
       setError(err.message);
@@ -1535,8 +1553,8 @@ function bind() {
     const name = prompt("Имя нового файла, например emails.yml");
     if (!name) return;
     try {
-      await api("/api/file", { method: "POST", body: JSON.stringify({ name }) });
-      toast("Файл создан");
+      const created = await api("/api/file", { method: "POST", body: JSON.stringify({ name }) });
+      toast(created.espanso_reload_ok === false ? "Файл создан, но Espanso не перезапустился" : "Файл создан — Espanso обновлён");
       await refresh(false);
     } catch (err) {
       setError(err.message);

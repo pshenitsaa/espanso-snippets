@@ -15,6 +15,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -84,6 +85,7 @@ def which_espanso() -> str | None:
         Path("/usr/local/bin/espanso"),
         Path("/opt/homebrew/bin/espanso"),
         Path("/usr/bin/espanso"),
+        Path("/opt/espanso/espanso"),
     ):
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
@@ -94,13 +96,34 @@ def run_espanso(args: list[str], timeout: float = 8.0) -> subprocess.CompletedPr
     exe = which_espanso()
     if not exe:
         raise FileNotFoundError("espanso не найден в PATH")
-    return subprocess.run(
-        [exe, *args],
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        check=False,
-    )
+    # НЕ используем PIPE для stdout/stderr: `espanso start`/`restart` запускают фоновый демон,
+    # который наследует дескрипторы pipe. Тогда subprocess.run ждёт закрытия pipe до таймаута,
+    # хотя сам CLI уже завершился. С temp-файлами ждём только прямой процесс CLI.
+    with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+        proc = subprocess.run(
+            [exe, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=out_f,
+            stderr=err_f,
+            timeout=timeout,
+            check=False,
+            start_new_session=True,
+        )
+        out_f.seek(0)
+        err_f.seek(0)
+        stdout = out_f.read().decode("utf-8", errors="replace")
+        stderr = err_f.read().decode("utf-8", errors="replace")
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
+
+
+def is_espanso_running() -> bool:
+    try:
+        proc = run_espanso(["status"], timeout=5.0)
+    except Exception:  # noqa: BLE001
+        return False
+    out = f"{proc.stdout or ''}\n{proc.stderr or ''}".lower()
+    # "not running" тоже содержит подстроку "running" — проверяем обе фразы.
+    return "running" in out and "not running" not in out
 
 
 def detect_config_dir() -> Path:
@@ -844,9 +867,10 @@ def list_match_files(config_dir: Path) -> list[dict[str, Any]]:
             continue
         if path.suffix not in {".yml", ".yaml"}:
             continue
-        if path.name.startswith("_"):
-            continue
         rel = path.relative_to(root).as_posix()
+        # Espanso игнорирует файлы с "_" и скрытые (dot-файлы и dot-каталоги).
+        if path.name.startswith("_") or any(part.startswith(".") for part in rel.split("/")):
+            continue
         files.append(
             {
                 "id": rel,
@@ -1212,13 +1236,8 @@ class Store:
         return counts
 
     def status(self) -> dict[str, Any]:
-        running = False
+        running = is_espanso_running()
         version = None
-        try:
-            proc = run_espanso(["status"])
-            running = "running" in (proc.stdout + proc.stderr).lower()
-        except Exception:
-            running = False
         try:
             proc = run_espanso(["--version"])
             version = (proc.stdout or proc.stderr).strip()
@@ -1321,7 +1340,10 @@ class Store:
             save_tags(tags)
             saved["tags"] = new_tags
             saved["tag_meta"] = ensure_tag_meta(new_tags, payload.get("tag_meta"))
-            return saved
+        reload = self._auto_reload_after_change()
+        saved["espanso_reload_ok"] = bool(reload.get("ok"))
+        saved["espanso_reload_error"] = str(reload.get("stderr") or "") if not reload.get("ok") else ""
+        return saved
 
     def set_snippet_tags(self, file_id: str, index: int, raw_tags: Any, tag_meta: Any = None) -> dict[str, Any]:
         path = safe_match_path(self.config_dir, file_id)
@@ -1343,7 +1365,7 @@ class Store:
             item["tag_meta"] = ensure_tag_meta(new_tags, tag_meta)
             return item
 
-    def delete_snippet(self, file_id: str, index: int, expected: list[str] | None) -> None:
+    def delete_snippet(self, file_id: str, index: int, expected: list[str] | None) -> dict[str, Any]:
         path = safe_match_path(self.config_dir, file_id)
         with self.lock:
             data = load_yaml_file(path)
@@ -1359,6 +1381,7 @@ class Store:
             tags = load_tags()
             tags.pop(tag_key(file_id, current), None)
             save_tags(tags)
+        return self._auto_reload_after_change()
 
     def create_file(self, rel: str) -> dict[str, Any]:
         if not rel.endswith(".yml") and not rel.endswith(".yaml"):
@@ -1370,7 +1393,12 @@ class Store:
         data = CommentedMap()
         data["matches"] = CommentedSeq()
         dump_yaml_file(path, data)
-        return {"id": rel}
+        reload = self._auto_reload_after_change()
+        return {
+            "id": rel,
+            "espanso_reload_ok": bool(reload.get("ok")),
+            "espanso_reload_error": str(reload.get("stderr") or "") if not reload.get("ok") else "",
+        }
 
     def _usage_counts(self) -> dict[str, int]:
         now = time.time()
@@ -1475,14 +1503,55 @@ class Store:
             "reload": reload,
         }
 
+    def _auto_reload_after_change(self) -> dict[str, Any]:
+        """Espanso на Linux часто не ловит атомарную замену файла и новые файлы без перезапуска."""
+        if os.environ.get("ESPANSO_SNIPPETS_NO_AUTO_RESTART") == "1" or not which_espanso():
+            return {"ok": True, "skipped": True}
+        return self.reload_espanso()
+
     def reload_espanso(self) -> dict[str, Any]:
-        proc = run_espanso(["restart"])
-        ok = proc.returncode == 0
-        return {
-            "ok": ok,
-            "stdout": proc.stdout.strip(),
-            "stderr": proc.stderr.strip(),
-        }
+        outputs: list[str] = []
+        try:
+            proc = run_espanso(["restart"], timeout=20.0)
+            outputs.extend([proc.stdout, proc.stderr])
+        except FileNotFoundError as exc:
+            return {"ok": False, "stdout": "", "stderr": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            outputs.append(f"restart error: {exc}")
+
+        time.sleep(0.4)
+        running = is_espanso_running()
+        if not running:
+            # Демон мог не подняться после stop или быть запущен через systemd user service.
+            try:
+                proc = run_espanso(["start"], timeout=20.0)
+                outputs.extend([proc.stdout, proc.stderr])
+            except Exception as exc:  # noqa: BLE001
+                outputs.append(f"start error: {exc}")
+            time.sleep(0.6)
+            running = is_espanso_running()
+
+        if not running and sys.platform.startswith("linux") and shutil.which("systemctl"):
+            try:
+                sc = subprocess.run(
+                    ["systemctl", "--user", "restart", "espanso.service"],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+                if sc.stdout or sc.stderr:
+                    outputs.append((sc.stdout + sc.stderr).strip())
+            except Exception as exc:  # noqa: BLE001
+                outputs.append(f"systemctl error: {exc}")
+            time.sleep(0.6)
+            running = is_espanso_running()
+
+        text_out = "\n".join(p.strip() for p in outputs if p and p.strip()).strip()
+        result = {"ok": running, "stdout": text_out, "stderr": text_out if not running else ""}
+        print(f"Espanso reload: ok={result['ok']} {text_out[-600:]}", file=sys.stderr, flush=True)
+        return result
 
 
 STORE: Store | None = None
@@ -1811,8 +1880,12 @@ class Handler(SimpleHTTPRequestHandler):
             file_id = (qs.get("file") or [""])[0]
             index = int((qs.get("index") or ["-1"])[0])
             expected = qs.get("triggers")
-            STORE.delete_snippet(file_id, index, expected)
-            self._json(200, {"ok": True})
+            reload = STORE.delete_snippet(file_id, index, expected)
+            self._json(200, {
+                "ok": True,
+                "espanso_reload_ok": bool(reload.get("ok")),
+                "espanso_reload_error": str(reload.get("stderr") or "") if not reload.get("ok") else "",
+            })
         except Exception as exc:  # noqa: BLE001
             self._error(exc)
 
@@ -2439,6 +2512,38 @@ def run_doctor(port: int) -> None:
             print(f"{mod_name}: OK")
         except Exception as exc:  # noqa: BLE001
             print(f"{mod_name}: ОШИБКА: {type(exc).__name__}: {exc}")
+
+    print("\n=== Espanso ===")
+    exe = which_espanso()
+    print("espanso binary:", exe or "НЕ НАЙДЕН")
+    if exe:
+        for args in (["--version"], ["path"], ["status"]):
+            try:
+                p = run_espanso(args, timeout=6.0)
+                out = ((p.stdout or "") + (p.stderr or "")).strip().replace("\n", " | ")
+                print(f"espanso {' '.join(args)} (rc={p.returncode}): {out}")
+            except Exception as exc:  # noqa: BLE001
+                print(f"espanso {' '.join(args)} -> ОШИБКА: {exc}")
+    print("is_espanso_running():", is_espanso_running())
+    cfg = detect_config_dir()
+    mdir = match_dir(cfg)
+    print(f"detected config_dir: {cfg} (exists={cfg.is_dir()}), match_dir: {mdir} (exists={mdir.is_dir()})")
+    try:
+        files = list_match_files(cfg)
+        all_snips, errs = collect_snippets(cfg)
+        print(f"Файлов в match: {len(files)}, сниппетов прочитано приложением: {len(all_snips)}")
+        for f in files[:25]:
+            print(f"  - {f['id']}")
+        if errs:
+            print("Ошибки чтения YAML (приложение пропустило эти файлы!):", errs)
+    except Exception as exc:  # noqa: BLE001
+        print("Ошибка чтения match_dir:", exc)
+    try:
+        ps = subprocess.run(["ps", "-eo", "pid,args"], capture_output=True, text=True, timeout=5, check=False)
+        procs = [ln.strip() for ln in ps.stdout.splitlines() if "espanso" in ln.lower() and "server.py" not in ln and "ps -eo" not in ln and "--doctor" not in ln]
+        print("Процессы espanso:", procs[:10] or "(не найдены)")
+    except Exception:  # noqa: BLE001
+        pass
 
     try:
         with _local_opener().open(f"http://127.0.0.1:{port}/api/status", timeout=2.0) as resp:
