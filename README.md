@@ -56,6 +56,26 @@ brew install --HEAD https://github.com/pshenitsaa/espanso-snippets.git
   - macOS: `bash "$HOME/Library/Application Support/Espanso Snippets/app/uninstall.sh"`
   - Linux: `bash "$HOME/.local/share/espanso-snippets/uninstall.sh"`
 
+### Linux: если белый экран или окно не поднимается
+
+Установщик сам отключает песочницы рендерера (`bubblewrap` / Chromium sandbox — они блокируются корпоративными ядрами и AppArmor Ubuntu 24.04+ без прав `sudo`), аппаратный DMA-BUF/GPU и пропускает `127.0.0.1` мимо системного прокси. Если белый экран остался:
+
+1. **Обновить код и полностью перезапустить процесс** (старый «зависший» экземпляр мог остаться висеть на порту 17865):
+   ```bash
+   pkill -f "espanso-snippets/server.py" 2>/dev/null; \
+   curl -fsSL https://raw.githubusercontent.com/pshenitsaa/espanso-snippets/main/get.sh | bash && \
+   ~/.local/bin/espanso-snippets --restart
+   ```
+2. **Принудительно переключиться на Qt6-движок** (обход WebKitGTK без `sudo`, wheel-пакеты ставятся в venv):
+   ```bash
+   ESPANSO_SNIPPETS_GUI=qt curl -fsSL https://raw.githubusercontent.com/pshenitsaa/espanso-snippets/main/get.sh | bash && \
+   ESPANSO_SNIPPETS_GUI=qt ~/.local/bin/espanso-snippets --restart
+   ```
+3. **Снять диагностику и прислать разработчику** (ничего не меняет, только печатает информацию и хвост `server.log`):
+   ```bash
+   ~/.local/share/espanso-snippets/.venv/bin/python ~/.local/share/espanso-snippets/server.py --doctor
+   ```
+
 ## Local run
 
 Python 3 and Espanso are required.

@@ -2062,12 +2062,98 @@ def start_hotkey_pump() -> None:
     threading.Thread(target=pump, daemon=True, name="hotkey-pump").start()
 
 
+def configure_linux_gui_env() -> None:
+    """Безопасные настройки GUI для Linux без sudo и за корпоративным прокси.
+
+    Не переопределяем значения, которые пользователь уже задал явно (кроме добавления
+    loopback в no_proxy и недостающих флагов QtWebEngine).
+    """
+    for key in ("no_proxy", "NO_PROXY"):
+        existing = [p.strip() for p in os.environ.get(key, "").split(",") if p.strip()]
+        for local in ("127.0.0.1", "localhost"):
+            if local not in existing:
+                existing.append(local)
+        os.environ[key] = ",".join(existing)
+
+    # WebKitGTK: песочница bubblewrap часто не стартует без прав на userns (AppArmor в Ubuntu 24.04+,
+    # корпоративные ядра). Контент окна локальный (127.0.0.1), поэтому отключаем только эту песочницу.
+    os.environ.setdefault("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS", "1")
+    # DMA-BUF рендерер даёт пустое белое окно на части драйверов GPU / Wayland / виртуалок.
+    os.environ.setdefault("WEBKIT_DISABLE_DMABUF_RENDERER", "1")
+
+    # Qt6 / QtWebEngine: sandbox в ядрах с ограничением userns тоже падает, а аппаратный GPU
+    # на удалённых столах/виртуалках часто оставляет белое окно — рисуем программно.
+    os.environ.setdefault("QTWEBENGINE_DISABLE_SANDBOX", "1")
+    flags = os.environ.get("QTWEBENGINE_CHROMIUM_FLAGS", "").split()
+    for extra in (
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--proxy-bypass-list=127.0.0.1;localhost",
+    ):
+        if extra not in flags:
+            flags.append(extra)
+    os.environ["QTWEBENGINE_CHROMIUM_FLAGS"] = " ".join(flags)
+
+
+def linux_window_healthcheck(main_win: Any, quick_win: Any, main_url: str, quick_url: str) -> None:
+    """Подстраховка от «белого экрана» pywebview на GTK (webview стартует с opacity=0).
+
+    Если рендерер упал или загрузка не началась, делаем веб-вью видимым и повторяем загрузку URL.
+    Вызывается pywebview в фоновом потоке, поэтому к GTK обращаемся через GLib.idle_add.
+    """
+    time.sleep(4.0)
+    try:
+        import webview
+
+        backend = getattr(getattr(webview, "guilib", None), "__name__", "unknown")
+        print(f"GUI backend: {backend}", flush=True)
+        if not backend.endswith("gtk"):
+            return
+        from gi.repository import GLib
+
+        gtk_backend = webview.platforms.gtk
+
+        def fix(bv: Any, expected_url: str) -> bool:
+            try:
+                wv = bv.webview
+                if wv.get_opacity() < 1.0:
+                    print("GTK: возвращаем видимость веб-вью (opacity=1)", flush=True)
+                    wv.set_opacity(1.0)
+                uri = wv.get_uri() or ""
+                if uri in ("", "about:blank"):
+                    print(f"GTK: повторная загрузка {expected_url}", flush=True)
+                    wv.load_uri(expected_url)
+            except Exception as exc:  # noqa: BLE001
+                print(f"GTK healthcheck warning: {exc}", flush=True)
+            return False
+
+        for win, target in ((main_win, main_url), (quick_win, quick_url)):
+            bv = gtk_backend.BrowserView.instances.get(win.uid) if win is not None else None
+            if bv is not None:
+                GLib.idle_add(fix, bv, target)
+    except Exception as exc:  # noqa: BLE001
+        print(f"GTK healthcheck failed: {exc}", file=sys.stderr, flush=True)
+
+
 def open_desktop_window(url: str, quick: bool = False) -> None:
     global WINDOW_OPEN, MAIN_WINDOW, QUICK_WINDOW, QUICK_VISIBLE
     try:
         import webview
     except ImportError as exc:
         raise SystemExit("Не найден pywebview. Установите зависимость: pip install pywebview") from exc
+
+    is_linux = sys.platform.startswith("linux")
+    gui_arg: str | None = None
+    start_kwargs: dict[str, Any] = {}
+    if is_linux:
+        configure_linux_gui_env()
+        forced = os.environ.get("ESPANSO_SNIPPETS_GUI", "").strip().lower()
+        if forced in ("gtk", "qt"):
+            gui_arg = forced
+            start_kwargs["gui"] = gui_arg
+        start_kwargs["func"] = linux_window_healthcheck
+
 
     WINDOW_OPEN = True
     unregister_hotkey = None
@@ -2145,14 +2231,18 @@ def open_desktop_window(url: str, quick: bool = False) -> None:
             os._exit(0)
 
         threading.Thread(target=exit_when_no_windows, daemon=True).start()
-        if sys.platform != "darwin":
-            # QtWebEngine: на корпоративных Linux без прав sudo unprivileged userns часто выключен —
-            # без --no-sandbox окно остаётся пустым. Контент приложения локальный (127.0.0.1).
-            os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS", "--no-sandbox --disable-dev-shm-usage")
+        if is_linux:
+            start_kwargs["args"] = (
+                main_win,
+                quick_win,
+                url,
+                f"{url.rstrip('/')}/quick",
+            )
         webview.start(
             private_mode=False,
             storage_path=str(app_data_dir() / "webview"),
             icon=str(STATIC_DIR / "icon.png"),
+            **start_kwargs,
         )
     except Exception as exc:  # noqa: BLE001
         hint = (
@@ -2171,11 +2261,16 @@ def open_desktop_window(url: str, quick: bool = False) -> None:
         WINDOW_OPEN = False
 
 
+def _local_opener() -> urllib.request.OpenerDirector:
+    # Локальные проверки (127.0.0.1) не должны уходить на корпоративный http_proxy.
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def focus_existing_instance(port: int, quick: bool = False) -> bool:
     path = "/api/window/quick" if quick else "/api/window/focus"
     req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=b"{}", method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=1.5) as resp:
+        with _local_opener().open(req, timeout=1.5) as resp:
             return json.loads(resp.read().decode("utf-8")).get("ok") is True
     except (urllib.error.URLError, ValueError, TimeoutError, OSError):
         return False
@@ -2207,17 +2302,73 @@ def hotkey_listener() -> None:
     app.run()
 
 
+def run_doctor(port: int) -> None:
+    """Печатает диагностику окружения и окна без запуска GUI — для отладки на машинах пользователей."""
+    import platform
+
+    print(f"Python: {sys.version.split()[0]} ({sys.executable})")
+    print(f"OS: {platform.platform()}")
+    os_release = Path("/etc/os-release")
+    if os_release.is_file():
+        try:
+            for line in os_release.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith(("PRETTY_NAME=", "ID=", "VERSION_ID=")):
+                    print(" ", line)
+        except OSError:
+            pass
+    session_vars = {k: os.environ.get(k, "") for k in ("XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY", "XDG_CURRENT_DESKTOP")}
+    print("Session:", {k: v for k, v in session_vars.items() if v} or "(не задано)")
+    proxy_info = {
+        k: ("задан" if os.environ.get(k) else "—")
+        for k in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY")
+    }
+    proxy_info["no_proxy"] = os.environ.get("no_proxy") or os.environ.get("NO_PROXY") or "—"
+    print("Proxy:", proxy_info)
+
+    for mod_name in ("webview.platforms.gtk", "webview.platforms.qt"):
+        try:
+            __import__(mod_name)
+            print(f"{mod_name}: OK")
+        except Exception as exc:  # noqa: BLE001
+            print(f"{mod_name}: ОШИБКА: {type(exc).__name__}: {exc}")
+
+    try:
+        with _local_opener().open(f"http://127.0.0.1:{port}/api/status", timeout=2.0) as resp:
+            body = resp.read(200).decode("utf-8", errors="replace")
+            print(f"HTTP http://127.0.0.1:{port}/api/status -> {resp.status} {body[:80]!r}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"HTTP http://127.0.0.1:{port}/api/status -> недоступен ({exc}) — значит сейчас приложение не запущено")
+
+    data_home = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+    log_path = data_home / "espanso-snippets" / "server.log"
+    print(f"\nПоследние строки лога {log_path}:")
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-45:]
+        print("\n".join(lines) if lines else "(лог пуст)")
+    except OSError as exc:
+        print(f"(файл лога не найден: {exc})")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Редактор сниппетов Espanso")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--config-dir", default="")
     parser.add_argument("--quick", action="store_true", help="Сразу открыть компактную палитру поиска")
     parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Показать диагностику GUI/сети/логов и выйти (не открывает окно)",
+    )
+    parser.add_argument(
         "--hotkey-listener",
         action="store_true",
         help="Фоновый слушатель ⌥⌘E без окна (опционально, для автозапуска на macOS)",
     )
     args = parser.parse_args()
+
+    if args.doctor:
+        run_doctor(args.port)
+        return
 
     if args.hotkey_listener:
         hotkey_listener()

@@ -65,9 +65,11 @@ fi
 "$DEST/.venv/bin/python" -m pip install -r "$DEST/requirements.txt"
 
 if [[ "$OS" == "Linux" ]]; then
-  # Без sudo нельзя поставить системный WebKitGTK. Если его нет — используем Qt6/QtWebEngine
-  # из PyPI (PyQt6 ставится обычными wheel-пакетами в venv, sudo не нужен).
-  if ! "$DEST/.venv/bin/python" -c "import webview.platforms.gtk" >/dev/null 2>&1; then
+  # Без sudo нельзя поставить системный WebKitGTK. Если его нет (или явно просят Qt через
+  # ESPANSO_SNIPPETS_GUI=qt) — используем Qt6/QtWebEngine wheel-пакетами внутри venv, без sudo.
+  if [[ "${ESPANSO_SNIPPETS_GUI:-}" == "qt" ]]; then
+    "$DEST/.venv/bin/python" -m pip install "pywebview[qt]>=6.0"
+  elif ! "$DEST/.venv/bin/python" -c "import webview.platforms.gtk" >/dev/null 2>&1; then
     echo "Системный WebKitGTK не найден — ставлю Qt6 backend в venv (без sudo)..."
     "$DEST/.venv/bin/python" -m pip install "pywebview[qt]>=6.0"
   fi
@@ -82,6 +84,11 @@ PORT=17865
 PYTHON="\$DEST/.venv/bin/python"
 SERVER="\$DEST/server.py"
 ACTION="focus"
+if [[ "\${1:-}" == "--restart" ]]; then
+  shift
+  pkill -f "\$SERVER" >/dev/null 2>&1 || true
+  sleep 1
+fi
 if [[ "\${1:-}" == "--quick" ]]; then ACTION="quick"; fi
 
 if [[ "\${1:-}" == "--hotkey-listener" ]]; then
@@ -91,8 +98,14 @@ fi
 URL="http://127.0.0.1:\${PORT}/api/window/\${ACTION}"
 
 # Если приложение уже запущено, POST поднимет нужное окно и новый процесс не нужен.
-if "\$PYTHON" -c "import urllib.request; urllib.request.urlopen(urllib.request.Request('\$URL', data=b'{}', method='POST'), timeout=0.6)" >/dev/null 2>&1; then
+# ProxyHandler({}) гарантирует, что запрос к 127.0.0.1 не уйдёт на корпоративный прокси.
+if "\$PYTHON" -c 'import sys, urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open(urllib.request.Request(sys.argv[1], data=b"{}", method="POST"), timeout=0.6).read()' "\$URL" >/dev/null 2>&1; then
   exit 0
+fi
+
+# Не даём server.log расти бесконечно при перезапусках.
+if [[ -f "\$DEST/server.log" ]] && [[ "\$(wc -c < "\$DEST/server.log")" -gt 5242880 ]]; then
+  mv -f "\$DEST/server.log" "\$DEST/server.log.old"
 fi
 
 exec "\$PYTHON" "\$SERVER" --port "\$PORT" "\$@" >> "\$DEST/server.log" 2>&1
