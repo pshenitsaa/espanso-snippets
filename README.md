@@ -68,8 +68,9 @@ brew install --HEAD https://github.com/pshenitsaa/espanso-snippets.git
    ```
 2. **Принудительно переключиться на Qt6-движок** (обход WebKitGTK без `sudo`, wheel-пакеты ставятся в venv):
    ```bash
-   ESPANSO_SNIPPETS_GUI=qt curl -fsSL https://raw.githubusercontent.com/pshenitsaa/espanso-snippets/main/get.sh | bash && \
-   ESPANSO_SNIPPETS_GUI=qt ~/.local/bin/espanso-snippets --restart
+   export ESPANSO_SNIPPETS_GUI=qt
+   curl -fsSL https://raw.githubusercontent.com/pshenitsaa/espanso-snippets/main/get.sh | bash
+   ~/.local/bin/espanso-snippets --restart
    ```
 3. **Снять диагностику и прислать разработчику** (ничего не меняет, только печатает информацию и хвост `server.log`):
    ```bash
