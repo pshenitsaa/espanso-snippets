@@ -116,20 +116,78 @@ ln -sfn "$LAUNCHER" "$HOME/.local/bin/espanso-snippets"
 install_linux_hotkey() {
   local cmd="$HOME/.local/bin/espanso-snippets --quick"
   local desktop="${XDG_CURRENT_DESKTOP:-}"
-  local schema="org.gnome.settings-daemon.plugins.media-keys"
-  local key="/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/espanso-snippets/"
-  local list kw
-  # Убираем старую привязку с Super от предыдущих установок (если была).
+  local kw
+  # Убираем старые привязки предыдущих установок (в т.ч. с Super).
   if command -v gsettings >/dev/null 2>&1; then
     gsettings reset-recursively "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/espanso-snippets/" >/dev/null 2>&1 || true
     gsettings reset-recursively "org.cinnamon.desktop.keybindings.custom-keybinding:/org/cinnamon/desktop/keybindings/custom-keybindings/espanso-snippets/" >/dev/null 2>&1 || true
   fi
-  # В Cinnamon своя схема кастомных комбинаций, отличная от GNOME.
-  if [[ "$desktop" == *Cinnamon* ]] && gsettings list-schemas 2>/dev/null | grep -qx "org.cinnamon.desktop.keybindings.custom-keybindings"; then
-    schema="org.cinnamon.desktop.keybindings"
-    key="/org/cinnamon/desktop/keybindings/custom-keybindings/espanso-snippets/"
+
+  # Cinnamon использует собственную схему: org.cinnamon.desktop.keybindings
+  # со списком custom-list (элементы вида custom0, custom1, ...) и релоцируемой
+  # схемой org.cinnamon.desktop.keybindings.custom-keybinding (binding имеет тип as).
+  if command -v gsettings >/dev/null 2>&1 && [[ "$desktop" == *Cinnamon* ]] \
+     && gsettings list-schemas 2>/dev/null | grep -qx "org.cinnamon.desktop.keybindings"; then
+    local parent="org.cinnamon.desktop.keybindings"
+    local kb_schema="org.cinnamon.desktop.keybindings.custom-keybinding"
+    local base="/org/cinnamon/desktop/keybindings/custom-keybindings"
+    local list entry found="" cur name binding n
+    list="$(gsettings get "$parent" custom-list 2>/dev/null || echo '[]')"
+    # Убираем служебный __dummy__, которым Cinnamon обновляет список.
+    list="$(echo "$list" | sed "s|, *'__dummy__'||; s|'__dummy__', *||; s|\['__dummy__'\]|[]|")"
+    local entries=()
+    while IFS= read -r entry; do
+      [[ -n "$entry" ]] && entries+=("$entry")
+    done < <(echo "$list" | tr -d "[]'" | tr ',' '\n' | sed 's/^ *//; s/ *$//' | grep -v '^__dummy__$' || true)
+    for entry in ${entries[@]+"${entries[@]}"}; do
+      [[ "$entry" =~ ^custom[0-9]+$ ]] || continue
+      cur="$(gsettings get "$kb_schema:$base/$entry/" command 2>/dev/null || true)"
+      name="$(gsettings get "$kb_schema:$base/$entry/" name 2>/dev/null || true)"
+      binding="$(gsettings get "$kb_schema:$base/$entry/" binding 2>/dev/null || true)"
+      if [[ "$cur" == *"espanso-snippets"* && "$cur" == *"--quick"* ]] \
+         || [[ "$name" == *"Espanso Snippets"* ]] \
+         || [[ "$binding" == *"<Alt><Shift>e"* ]]; then
+        found="$entry"
+        break
+      fi
+    done
+    if [[ -z "$found" ]]; then
+      n=0
+      while [[ " ${entries[*]+"${entries[*]}"} " == *" custom$n "* ]]; do n=$((n + 1)); done
+      found="custom$n"
+      if [[ "$list" == "[]" || "$list" == "@as []" ]]; then
+        list="['$found']"
+      else
+        list="${list%]}, '$found']"
+      fi
+      gsettings set "$parent" custom-list "$list" 2>/dev/null || return 1
+    fi
+    local rel="$kb_schema:$base/$found/"
+    gsettings set "$rel" name "Espanso Snippets" 2>/dev/null || return 1
+    gsettings set "$rel" command "$cmd" 2>/dev/null || return 1
+    gsettings set "$rel" binding "['<Alt><Shift>e']" 2>/dev/null || return 1
+    # Cinnamon перечитывает привязки только при изменении custom-list:
+    # дёргаем его через __dummy__, как делает системный аплет клавиатуры.
+    local base_list
+    base_list="$(gsettings get "$parent" custom-list 2>/dev/null || echo "['$found']")"
+    base_list="$(echo "$base_list" | sed "s|, *'__dummy__'||; s|'__dummy__', *||; s|\['__dummy__'\]|[]|")"
+    gsettings set "$parent" custom-list "$base_list" 2>/dev/null || true
+    local with_dummy
+    if [[ "$base_list" == "[]" || "$base_list" == "@as []" ]]; then
+      with_dummy="['__dummy__']"
+    else
+      with_dummy="${base_list%]}, '__dummy__']"
+    fi
+    gsettings set "$parent" custom-list "$with_dummy" 2>/dev/null || true
+    gsettings set "$parent" custom-list "$base_list" 2>/dev/null || true
+    echo "Горячая клавиша: Alt+Shift+E (Cinnamon: $found)"
+    return 0
   fi
-  if command -v gsettings >/dev/null 2>&1 && [[ "$desktop" == *GNOME* || "$desktop" == *Unity* || "$desktop" == *Cinnamon* ]]; then
+
+  local schema="org.gnome.settings-daemon.plugins.media-keys"
+  local key="/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/espanso-snippets/"
+  local list
+  if command -v gsettings >/dev/null 2>&1 && [[ "$desktop" == *GNOME* || "$desktop" == *Unity* ]]; then
     list="$(gsettings get "$schema" custom-keybindings 2>/dev/null || echo '[]')"
     if [[ "$list" != *"espanso-snippets/"* ]]; then
       if [[ "$list" == "[]" ]]; then
@@ -196,7 +254,7 @@ if [[ "$OS" == "Darwin" ]]; then
   <key>CFBundleIdentifier</key>
   <string>local.espanso.snippets</string>
   <key>CFBundleVersion</key>
-  <string>2.8</string>
+  <string>2.9</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>

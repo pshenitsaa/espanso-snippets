@@ -114,7 +114,7 @@ Press `⌥⌘E` (Linux: `Alt+Shift+E`, without `Super`) to open a compact Raycas
 - Search by trigger, text, or tag; frequently used snippets appear first. Popularity combines `espanso stats` (when supported by the installed Espanso version) with copies made through the app itself (stored in `~/Library/Application Support/Espanso Snippets/usage.json` on macOS / `~/.local/state/espanso-snippets/usage.json` on Linux), so the ranking works even on older Espanso builds without the `stats` subcommand.
 - `↑/↓` to select, `Enter` to copy the full snippet to the clipboard and close the palette, `⌘Enter` (`Ctrl+Enter` on Linux) to open it in the editor, `Esc` or click outside to dismiss.
 
-On macOS the shortcut is registered by the app via Carbon (no Accessibility permission needed). On Linux `install.sh` binds the key to `espanso-snippets --quick`.
+On macOS the shortcut is registered by the app via Carbon (no Accessibility permission needed). On Linux `install.sh` binds the key to `espanso-snippets --quick` using the desktop's own settings (GNOME custom keybindings, Cinnamon `custom-list`, XFCE, or KDE); in addition, while the app is running on X11 it registers `Alt+Shift+E` directly via `XGrabKey` as a fallback in case the WM binding did not take effect.
 
 ### When the app is closed
 

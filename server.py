@@ -2252,12 +2252,117 @@ HOTKEY_QUEUE = queue.Queue()
 HOTKEY_PUMP_STARTED = False
 
 
+def register_linux_x11_hotkey(callback: Any) -> Any:
+    """Резервный глобальный хоткей Alt+Shift+E на X11 через XGrabKey (без sudo и доп. пакетов).
+
+    Если WM уже занял эту комбинацию, XGrabKey вернёт BadAccess и мы молча отступимся
+    (будет работать системная привязка из install.sh). Возвращает функцию отмены или None.
+    """
+    if sys.platform != "linux" or not os.environ.get("DISPLAY"):
+        return None
+    try:
+        from ctypes import CFUNCTYPE, Structure, byref, c_char_p, c_int, c_uint, c_ulong, c_void_p
+
+        class XKeyEvent(Structure):
+            _fields_ = [
+                ("type", c_int), ("serial", c_ulong), ("send_event", c_int), ("display", c_void_p),
+                ("window", c_ulong), ("root", c_ulong), ("subwindow", c_ulong), ("time", c_ulong),
+                ("x", c_int), ("y", c_int), ("x_root", c_int), ("y_root", c_int),
+                ("state", c_uint), ("keycode", c_uint), ("same_screen", c_int),
+            ]
+
+        x11 = ctypes.CDLL("libX11.so.6")
+        x11.XOpenDisplay.argtypes = [c_char_p]
+        x11.XOpenDisplay.restype = c_void_p
+        x11.XDefaultRootWindow.argtypes = [c_void_p]
+        x11.XDefaultRootWindow.restype = c_ulong
+        x11.XStringToKeysym.argtypes = [c_char_p]
+        x11.XStringToKeysym.restype = c_ulong
+        x11.XKeysymToKeycode.argtypes = [c_void_p, c_ulong]
+        x11.XKeysymToKeycode.restype = c_uint
+        x11.XGrabKey.argtypes = [c_void_p, c_int, c_uint, c_ulong, c_int, c_int, c_int]
+        x11.XGrabKey.restype = c_int
+        x11.XUngrabKey.argtypes = [c_void_p, c_int, c_uint, c_ulong]
+        x11.XUngrabKey.restype = c_int
+        x11.XSetErrorHandler.argtypes = [c_void_p]
+        x11.XSetErrorHandler.restype = c_void_p
+        x11.XNextEvent.argtypes = [c_void_p, c_void_p]
+        x11.XNextEvent.restype = c_int
+        x11.XSync.argtypes = [c_void_p, c_int]
+        x11.XSync.restype = c_int
+
+        err_type = CFUNCTYPE(c_int, c_void_p, c_void_p)
+
+        def _ignore_x_error(_dpy: Any, _ev: Any) -> int:
+            return 0
+
+        err_cb = err_type(_ignore_x_error)
+        keepalive = [err_cb]  # не даём сборщику мусора освободить C-callback обработчика ошибок
+        old_handler = x11.XSetErrorHandler(err_cb)
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            x11.XSetErrorHandler(old_handler)
+            return None
+        root = x11.XDefaultRootWindow(dpy)
+        keysym = x11.XStringToKeysym(b"e")
+        keycode = x11.XKeysymToKeycode(dpy, keysym)
+        if not keycode or not keysym:
+            x11.XCloseDisplay(dpy)
+            x11.XSetErrorHandler(old_handler)
+            return None
+        # Mod1Mask (Alt) | ShiftMask; дополнительные варианты с CapsLock / NumLock.
+        base_mods = 0x08 | 0x01
+        combos = [base_mods | extra for extra in (0, 0x02, 0x10, 0x12)]
+        for mask in combos:
+            x11.XGrabKey(dpy, keycode, mask, root, 0, 1, 1)
+        x11.XSync(dpy, 0)
+
+        buf = ctypes.create_string_buffer(256)  # sizeof(XEvent) == 192
+        stop = threading.Event()
+
+        def pump() -> None:
+            while not stop.is_set():
+                try:
+                    if x11.XNextEvent(dpy, buf) != 0:
+                        break
+                    ev = ctypes.cast(buf, ctypes.POINTER(XKeyEvent)).contents
+                    if ev.type == 2 and ev.keycode == keycode:  # KeyPress
+                        callback()
+                except Exception as exc:  # noqa: BLE001
+                    print("X11 hotkey error:", exc, flush=True)
+                    break
+
+        threading.Thread(target=pump, daemon=True, name="x11-hotkey").start()
+        print("Глобальный хоткей X11: Alt+Shift+E (резервный)", file=sys.stderr, flush=True)
+
+        def unregister() -> None:
+            stop.set()
+            for mask in combos:
+                try:
+                    x11.XUngrabKey(dpy, keycode, mask, root)
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                x11.XSync(dpy, 0)
+                x11.XSetErrorHandler(old_handler)
+            except Exception:  # noqa: BLE001
+                pass
+            keepalive.clear()
+
+        return unregister
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def register_global_hotkey(callback: Any) -> Any:
-    """Глобальная комбинация ⌥⌘E на macOS через Carbon (без прав доступности).
+    """Глобальная комбинация ⌥⌘E на macOS через Carbon (без прав доступности)
+    или Alt+Shift+E на Linux через X11 (резерв системной привязке WM).
 
     Возвращает функцию отмены регистрации или None, если зарегистрировать не удалось.
     """
     global HOTKEY_GLOBAL
+    if sys.platform == "linux":
+        return register_linux_x11_hotkey(callback)
     if sys.platform != "darwin":
         return None
     try:
@@ -2722,6 +2827,49 @@ def run_doctor(port: int) -> None:
             print(f"{mod_name}: OK")
         except Exception as exc:  # noqa: BLE001
             print(f"{mod_name}: ОШИБКА: {type(exc).__name__}: {exc}")
+
+    if sys.platform.startswith("linux"):
+        print("\n=== Горячая клавиша (Alt+Shift+E) ===")
+        desktop = os.environ.get("XDG_CURRENT_DESKTOP", "")
+        print("XDG_CURRENT_DESKTOP:", desktop or "(не задано)")
+        if shutil.which("gsettings"):
+            for schema, list_key, rel_base in (
+                ("org.cinnamon.desktop.keybindings", "custom-list", "/org/cinnamon/desktop/keybindings/custom-keybindings/"),
+                ("org.gnome.settings-daemon.plugins.media-keys", "custom-keybindings", "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/"),
+            ):
+                try:
+                    p = subprocess.run(
+                        ["gsettings", "get", schema, list_key], capture_output=True, text=True, timeout=3, check=False
+                    )
+                    if p.returncode != 0:
+                        continue
+                    print(f"  {schema}.{list_key}: {p.stdout.strip()}")
+                    entries = re.findall(r"'([^']+)'", p.stdout)
+                    for entry in entries:
+                        if entry == "__dummy__":
+                            continue
+                        rel = f"org.cinnamon.desktop.keybindings.custom-keybinding:{rel_base}{entry}/" if "cinnamon" in schema else f"{schema}.custom-keybinding:{rel_base}{entry}/"
+                        vals = {}
+                        for key in ("name", "command", "binding"):
+                            q = subprocess.run(
+                                ["gsettings", "get", rel, key], capture_output=True, text=True, timeout=3, check=False
+                            )
+                            vals[key] = q.stdout.strip() if q.returncode == 0 else "?"
+                        if "espanso" in vals["command"].lower() or "Espanso Snippets" in vals["name"] or "<Alt><Shift>e" in vals["binding"]:
+                            print(f"    {entry}: {vals}")
+                except Exception as exc:  # noqa: BLE001
+                    print(f"  {schema}: ошибка чтения: {exc}")
+        if shutil.which("xfconf-query"):
+            try:
+                p = subprocess.run(
+                    ["xfconf-query", "-c", "xfce4-keyboard-shortcuts", "-l"], capture_output=True, text=True, timeout=3, check=False
+                )
+                hits = [ln for ln in p.stdout.splitlines() if "Alt" in ln and "Shift" in ln]
+                print("  xfconf Alt+Shift:", hits or "(не найдено)")
+            except Exception:  # noqa: BLE001
+                pass
+        print("  launcher:", Path.home() / ".local/bin/espanso-snippets",
+              "существует" if (Path.home() / ".local/bin/espanso-snippets").exists() else "НЕ НАЙДЕН")
 
     print("\n=== Espanso ===")
     exe = which_espanso()
