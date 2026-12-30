@@ -2606,6 +2606,28 @@ def qt_window_healthcheck(main_win: Any, main_url: str) -> None:
         print(f"Qt healthcheck failed: {exc}", file=sys.stderr, flush=True)
 
 
+def start_main_window_exit_watcher(webview_module: Any) -> None:
+    """Завершает процесс при закрытии главного окна, даже если скрытая палитра ещё в webview.windows."""
+    def watch() -> None:
+        time.sleep(0.5)  # даём GUI создать окно
+        while True:
+            wins = getattr(webview_module, "windows", None) or []
+            if not wins or (MAIN_WINDOW is not None and MAIN_WINDOW not in wins):
+                break
+            time.sleep(0.2)
+        try:
+            for w in list(getattr(webview_module, "windows", None) or []):
+                w.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+        time.sleep(0.2)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(0)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def open_desktop_window(url: str, quick: bool = False) -> None:
     global WINDOW_OPEN, MAIN_WINDOW, QUICK_WINDOW, QUICK_VISIBLE
     try:
@@ -2711,15 +2733,7 @@ def open_desktop_window(url: str, quick: bool = False) -> None:
         if quick:
             threading.Timer(1.2, open_quick_palette).start()
 
-        def exit_when_no_windows() -> None:
-            time.sleep(0.5)  # даём GUI создать окно
-            while getattr(webview, "windows", None):
-                time.sleep(0.2)
-            sys.stdout.flush()
-            sys.stderr.flush()
-            os._exit(0)
-
-        threading.Thread(target=exit_when_no_windows, daemon=True).start()
+        start_main_window_exit_watcher(webview)
         if is_linux:
             if start_kwargs.get("func") is linux_window_healthcheck:
                 start_kwargs["args"] = (

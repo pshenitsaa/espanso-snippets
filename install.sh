@@ -254,7 +254,7 @@ if [[ "$OS" == "Darwin" ]]; then
   <key>CFBundleIdentifier</key>
   <string>local.espanso.snippets</string>
   <key>CFBundleVersion</key>
-  <string>2.9</string>
+  <string>2.10</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
