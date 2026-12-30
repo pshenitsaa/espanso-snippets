@@ -850,11 +850,59 @@ def safe_match_path(config_dir: Path, rel: str) -> Path:
         raise ValueError("Некорректный путь к файлу")
     if not (rel.endswith(".yml") or rel.endswith(".yaml")):
         raise ValueError("Нужен YAML-файл")
-    path = (match_dir(config_dir) / rel).resolve()
     root = match_dir(config_dir)
-    if root not in path.parents and path != root:
-        raise ValueError("Путь вне папки match")
-    return path
+    logical = (root / rel)
+    # Логическая проверка пути внутри match/ (без resolve): разрешаем symlink-пакеты,
+    # которые указывают наружу (например /mnt/packages/...), как это делает сам Espanso.
+    try:
+        logical.resolve().relative_to(root.resolve())  # обычный путь внутри match
+    except Exception:
+        # Если это symlink внутри match/ (распространённый корпоративный сценарий),
+        # доверяем логическому пути и открываем реальную цель.
+        try:
+            logical.relative_to(root)
+        except Exception:
+            raise ValueError("Путь вне папки match")
+        if not logical.is_symlink() and not any(p.is_symlink() for p in logical.parents):
+            raise ValueError("Путь вне папки match")
+    return logical.resolve()
+
+
+def _iter_match_yaml_files(root: Path):
+    """Yield (logical_path_under_root, real_file_path).
+
+    rglob() не заходит в symlink-директории (типичный кейс: packages/<name> -> /mnt/...).
+    Поэтому обходим вручную и разворачиваем symlink-папки, сохраняя логический путь
+    внутри match/ (важно для UI/ID и совместимости с Espanso).
+    """
+    if not root.exists():
+        return
+    seen: set[str] = set()
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = sorted(current.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for path in entries:
+            try:
+                real = path.resolve()
+            except OSError:
+                real = path
+            key = str(real)
+            try:
+                if path.is_dir():
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    stack.append(path)
+                    continue
+            except OSError:
+                continue
+            if not path.is_file():
+                continue
+            yield path, real
 
 
 def list_match_files(config_dir: Path) -> list[dict[str, Any]]:
@@ -862,9 +910,7 @@ def list_match_files(config_dir: Path) -> list[dict[str, Any]]:
     files: list[dict[str, Any]] = []
     if not root.exists():
         return files
-    for path in sorted(root.rglob("*")):
-        if not path.is_file():
-            continue
+    for path, _real in sorted(_iter_match_yaml_files(root), key=lambda item: item[0].relative_to(root).as_posix()):
         if path.suffix not in {".yml", ".yaml"}:
             continue
         rel = path.relative_to(root).as_posix()
