@@ -11,17 +11,22 @@ if [[ "$OS" == "Darwin" ]]; then
   rm -rf "$HOME/Applications/Espanso Snippets.app"
   rm -f "$HOME/.local/bin/espanso-snippets"
 elif [[ "$OS" == "Linux" ]]; then
-  schema="org.gnome.settings-daemon.plugins.media-keys"
-  key="/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/espanso-snippets/"
   if command -v gsettings >/dev/null 2>&1; then
-    list="$(gsettings get "$schema" custom-keybindings 2>/dev/null || true)"
-    if [[ "$list" == *"espanso-snippets/"* ]]; then
-      rest="$(echo "$list" | sed "s|, *'$key'||; s|'$key', *||; s|\['$key'\]|[]|")"
-      gsettings set "$schema" custom-keybindings "$rest" >/dev/null 2>&1 || true
-    fi
-    gsettings reset-recursively "$schema.custom-keybinding:$key" >/dev/null 2>&1 || true
+    for pair in \
+      "org.gnome.settings-daemon.plugins.media-keys|/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/espanso-snippets/" \
+      "org.cinnamon.desktop.keybindings|/org/cinnamon/desktop/keybindings/custom-keybindings/espanso-snippets/"; do
+      schema="${pair%%|*}"
+      key="${pair#*|}"
+      list="$(gsettings get "$schema" custom-keybindings 2>/dev/null || true)"
+      if [[ "$list" == *"espanso-snippets/"* ]]; then
+        rest="$(echo "$list" | sed "s|, *'$key'||; s|'$key', *||; s|\['$key'\]|[]|")"
+        gsettings set "$schema" custom-keybindings "$rest" >/dev/null 2>&1 || true
+      fi
+      gsettings reset-recursively "$schema.custom-keybinding:$key" >/dev/null 2>&1 || true
+    done
   fi
   if command -v xfconf-query >/dev/null 2>&1; then
+    xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/<Alt><Shift>e" -r >/dev/null 2>&1 || true
     xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/<Alt><Super>e" -r >/dev/null 2>&1 || true
   fi
   if command -v kwriteconfig6 >/dev/null 2>&1; then

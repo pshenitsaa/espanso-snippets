@@ -220,7 +220,7 @@ def check_for_updates(force: bool = False) -> dict[str, Any]:
     """
     global UPDATE_STATE
     now = time.time()
-    if not force and UPDATE_STATE["ts"] and now - UPDATE_STATE["ts"] < UPDATE_CACHE_TTL:
+    if not force and UPDATE_STATE["ts"] and now - UPDATE_STATE["ts"] < UPDATE_STATE.get("ttl", UPDATE_CACHE_TTL):
         return dict(UPDATE_STATE["result"])
     root = Path(__file__).resolve().parent
     current = app_version()
@@ -232,7 +232,7 @@ def check_for_updates(force: bool = False) -> dict[str, Any]:
             if name == "VERSION":
                 continue  # VERSION может отсутствовать в старых установках
             result = {"update_available": False, "current": current, "latest": latest, "files": []}
-            UPDATE_STATE = {"ts": now, "result": result}
+            UPDATE_STATE = {"ts": now, "ttl": 300, "result": result}
             return dict(result)
         if name == "VERSION":
             latest = remote.decode("utf-8", errors="replace").strip() or current
@@ -243,7 +243,7 @@ def check_for_updates(force: bool = False) -> dict[str, Any]:
         if hashlib.sha256(remote).hexdigest() != hashlib.sha256(local).hexdigest():
             changed.append(name)
     result = {"update_available": bool(changed), "current": current, "latest": latest, "files": changed}
-    UPDATE_STATE = {"ts": now, "result": result}
+    UPDATE_STATE = {"ts": now, "ttl": UPDATE_CACHE_TTL, "result": result}
     return dict(result)
 
 

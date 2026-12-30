@@ -119,6 +119,16 @@ install_linux_hotkey() {
   local schema="org.gnome.settings-daemon.plugins.media-keys"
   local key="/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/espanso-snippets/"
   local list kw
+  # Убираем старую привязку с Super от предыдущих установок (если была).
+  if command -v gsettings >/dev/null 2>&1; then
+    gsettings reset-recursively "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/espanso-snippets/" >/dev/null 2>&1 || true
+    gsettings reset-recursively "org.cinnamon.desktop.keybindings.custom-keybinding:/org/cinnamon/desktop/keybindings/custom-keybindings/espanso-snippets/" >/dev/null 2>&1 || true
+  fi
+  # В Cinnamon своя схема кастомных комбинаций, отличная от GNOME.
+  if [[ "$desktop" == *Cinnamon* ]] && gsettings list-schemas 2>/dev/null | grep -qx "org.cinnamon.desktop.keybindings.custom-keybindings"; then
+    schema="org.cinnamon.desktop.keybindings"
+    key="/org/cinnamon/desktop/keybindings/custom-keybindings/espanso-snippets/"
+  fi
   if command -v gsettings >/dev/null 2>&1 && [[ "$desktop" == *GNOME* || "$desktop" == *Unity* || "$desktop" == *Cinnamon* ]]; then
     list="$(gsettings get "$schema" custom-keybindings 2>/dev/null || echo '[]')"
     if [[ "$list" != *"espanso-snippets/"* ]]; then
