@@ -432,7 +432,10 @@ function renderTop() {
   const stats = state.stats || { total: 0, unique: 0, enabled: true };
   $("countLabel").textContent = `${stats.total || 0} ${ruPlural(stats.total || 0, "раскрытие", "раскрытия", "раскрытий")} · ${stats.unique || 0} ${ruPlural(stats.unique || 0, "триггер", "триггера", "триггеров")}`;
   const note = $("statsNote");
-  if (!stats.enabled) {
+  if (stats.stats_supported === false) {
+    note.classList.remove("hidden");
+    note.textContent = "Эта версия Espanso не поддерживает встроенный учёт статистики — рейтинг строится по раскрытиям через приложение.";
+  } else if (!stats.enabled) {
     note.classList.remove("hidden");
     note.innerHTML = `Учёт использования выключен. Включите его, чтобы здесь появился рейтинг.<br><button type="button" class="primary" id="enableStatsBtn">Включить учёт</button>`;
   } else if (stats.error) {
@@ -773,6 +776,61 @@ async function refreshStats() {
   for (const item of stats.top || []) counts[item.trigger] = item.count;
   stats.counts = counts;
   state.stats = stats;
+}
+
+async function checkUpdate() {
+  try {
+    const data = await api("/api/update/check");
+    const btn = $("updateBtn");
+    if (data.update_available) {
+      btn.classList.remove("hidden");
+      btn.textContent = data.latest ? `Обновить (${data.latest})` : "Обновить";
+      btn.title = data.current ? `Текущая версия ${data.current}` : "";
+    } else {
+      btn.classList.add("hidden");
+    }
+  } catch (_) {
+    // Нет связи с GitHub — кнопку обновления не показываем.
+  }
+}
+
+async function runUpdate() {
+  const btn = $("updateBtn");
+  const oldPid = state.status?.server_pid;
+  const oldVersion = state.status?.app_version;
+  btn.disabled = true;
+  btn.textContent = "Обновляем...";
+  setError("");
+  try {
+    const res = await api("/api/update", { method: "POST", body: "{}" });
+    if (!res.started) {
+      toast(res.message || "Обновление не найдено");
+      btn.disabled = false;
+      await checkUpdate();
+      return;
+    }
+  } catch (_) {
+    // Сервер может оборвать соединение при перезапуске — это нормально.
+  }
+  toast("Обновление загружается, приложение перезапустится...");
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    try {
+      const info = await api("/api/status");
+      const restarted = (oldPid && info.server_pid !== oldPid)
+        || (!oldPid && oldVersion && info.app_version && info.app_version !== oldVersion);
+      if (restarted) {
+        location.reload();
+        return;
+      }
+    } catch (_) {
+      // Старый процесс завершился, новый ещё поднимается.
+    }
+  }
+  btn.disabled = false;
+  btn.textContent = "Повторить обновление";
+  setError("Обновление не завершилось. Проверьте файл update.log в папке данных приложения.");
 }
 
 async function refresh(keepSelection = true) {
@@ -1534,6 +1592,10 @@ function bind() {
     copy.trigger = copy.all_triggers[0];
     showEditor(copy, true);
   });
+  $("updateBtn").addEventListener("click", () => runUpdate().catch((err) => {
+    setError(err.message);
+    $("updateBtn").disabled = false;
+  }));
   $("reloadEspanso").addEventListener("click", async () => {
     try {
       const res = await api("/api/reload", { method: "POST", body: "{}" });
@@ -1699,3 +1761,4 @@ $("search").focus();
 refresh(false).catch((err) => {
   $("statusLine").textContent = err.message;
 });
+checkUpdate();

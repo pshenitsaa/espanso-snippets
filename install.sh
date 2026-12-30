@@ -130,15 +130,16 @@ install_linux_hotkey() {
     fi
     gsettings set "$schema.custom-keybinding:$key" name "Espanso Snippets" 2>/dev/null || return 1
     gsettings set "$schema.custom-keybinding:$key" command "$cmd" 2>/dev/null || return 1
-    gsettings set "$schema.custom-keybinding:$key" binding "<Alt><Super>e" 2>/dev/null || return 1
-    echo "Горячая клавиша: Alt+Super+E"
+    gsettings set "$schema.custom-keybinding:$key" binding "<Alt><Shift>e" 2>/dev/null || return 1
+    echo "Горячая клавиша: Alt+Shift+E"
   elif command -v xfconf-query >/dev/null 2>&1 && [[ "$desktop" == *XFCE* ]]; then
-    xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/<Alt><Super>e" -n -t string -s "$cmd" >/dev/null 2>&1 || return 1
-    echo "Горячая клавиша: Alt+Super+E"
+    xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/<Alt><Super>e" -r >/dev/null 2>&1 || true
+    xfconf-query -c xfce4-keyboard-shortcuts -p "/commands/custom/<Alt><Shift>e" -n -t string -s "$cmd" >/dev/null 2>&1 || return 1
+    echo "Горячая клавиша: Alt+Shift+E"
   elif command -v kwriteconfig6 >/dev/null 2>&1 || command -v kwriteconfig5 >/dev/null 2>&1; then
     kw="$(command -v kwriteconfig6 || command -v kwriteconfig5)"
-    "$kw" --file kglobalshortcutsrc --group "espanso-snippets.desktop" --key "_launch" "Alt+Meta+E,none,Espanso Snippets" >/dev/null 2>&1 || return 1
-    echo "Горячая клавиша: Alt+Meta+E"
+    "$kw" --file kglobalshortcutsrc --group "espanso-snippets.desktop" --key "_launch" "Alt+Shift+E,none,Espanso Snippets" >/dev/null 2>&1 || return 1
+    echo "Горячая клавиша: Alt+Shift+E"
   else
     echo "Горячая клавиша работает, пока окно открыто; для системной привязки назначьте '$cmd' в настройках WM."
   fi
@@ -185,7 +186,7 @@ if [[ "$OS" == "Darwin" ]]; then
   <key>CFBundleIdentifier</key>
   <string>local.espanso.snippets</string>
   <key>CFBundleVersion</key>
-  <string>2.7</string>
+  <string>2.8</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>

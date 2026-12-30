@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import hashlib
 import json
 import ipaddress
 import os
@@ -36,6 +37,37 @@ APP_NAME = "Espanso Snippets"
 DEFAULT_PORT = 17865
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 BACKUP_KEEP = 30
+
+# Проверка обновлений и само-обновление из приложения (без sudo и без git у пользователя).
+UPDATE_REPO = "pshenitsaa/espanso-snippets"
+UPDATE_BRANCH = "main"
+UPDATE_RAW = f"https://raw.githubusercontent.com/{UPDATE_REPO}/{UPDATE_BRANCH}"
+UPDATE_CHECK_FILES = (
+    "VERSION",
+    "server.py",
+    "install.sh",
+    "get.sh",
+    "requirements.txt",
+    "static/app.js",
+    "static/app.css",
+    "static/index.html",
+    "static/quick.js",
+    "static/quick.css",
+    "static/quick.html",
+)
+UPDATE_CACHE_TTL = 1800  # 30 минут
+UPDATE_STATE: dict[str, Any] = {"ts": 0.0, "result": {"update_available": False, "current": "", "latest": "", "files": []}}
+UPDATE_STARTED = False
+UPDATE_STARTED_TS = 0.0
+
+# Старые версии Espanso (например 2.1.4-beta из snap) не имеют подкоманды `stats`.
+STATS_UNSUPPORTED_MARKERS = (
+    "wasn't recognized",
+    "was not recognized",
+    "unrecognized subcommand",
+    "unknown subcommand",
+    "did you mean 'status'",
+)
 
 KNOWN_MATCH_KEYS = {
     "trigger",
@@ -161,6 +193,107 @@ def app_data_dir() -> Path:
         root = base / "espanso-snippets"
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+def app_version() -> str:
+    try:
+        return (Path(__file__).resolve().parent / "VERSION").read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _http_get_bytes(url: str, timeout: float = 8.0) -> bytes | None:
+    req = urllib.request.Request(url, headers={"User-Agent": "EspansoSnippets-Updater"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            if resp.status != 200:
+                return None
+            return resp.read(2_000_000)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def check_for_updates(force: bool = False) -> dict[str, Any]:
+    """Сравнивает локальные файлы приложения с main на GitHub.
+
+    Сеть недоступна -> просто не показываем кнопку (без пугающей ошибки).
+    """
+    global UPDATE_STATE
+    now = time.time()
+    if not force and UPDATE_STATE["ts"] and now - UPDATE_STATE["ts"] < UPDATE_CACHE_TTL:
+        return dict(UPDATE_STATE["result"])
+    root = Path(__file__).resolve().parent
+    current = app_version()
+    latest = current
+    changed: list[str] = []
+    for name in UPDATE_CHECK_FILES:
+        remote = _http_get_bytes(f"{UPDATE_RAW}/{name}", timeout=6.0)
+        if remote is None:
+            if name == "VERSION":
+                continue  # VERSION может отсутствовать в старых установках
+            result = {"update_available": False, "current": current, "latest": latest, "files": []}
+            UPDATE_STATE = {"ts": now, "result": result}
+            return dict(result)
+        if name == "VERSION":
+            latest = remote.decode("utf-8", errors="replace").strip() or current
+        try:
+            local = (root / name).read_bytes()
+        except OSError:
+            local = b""
+        if hashlib.sha256(remote).hexdigest() != hashlib.sha256(local).hexdigest():
+            changed.append(name)
+    result = {"update_available": bool(changed), "current": current, "latest": latest, "files": changed}
+    UPDATE_STATE = {"ts": now, "result": result}
+    return dict(result)
+
+
+def start_update() -> dict[str, Any]:
+    """Запускает обновление отдельным отсоединённым процессом (get.sh | bash), без sudo/git."""
+    global UPDATE_STARTED, UPDATE_STARTED_TS
+    if UPDATE_STARTED and time.time() - UPDATE_STARTED_TS < 180:
+        return {"started": True, "message": "Обновление уже запущено"}
+    info = check_for_updates()
+    if not info["update_available"]:
+        return {"started": False, "message": "Установлена последняя версия"}
+    UPDATE_STARTED = True
+    UPDATE_STARTED_TS = time.time()
+    log_path = app_data_dir() / "update.log"
+    script = tempfile.NamedTemporaryFile(
+        mode="w", prefix="espanso-snippets-update-", suffix=".sh", delete=False, encoding="utf-8"
+    )
+    script.write(
+        "#!/usr/bin/env bash\n"
+        "set -e\n"
+        f'LOG="{log_path}"\n'
+        'mkdir -p "$(dirname "$LOG")"\n'
+        'exec >> "$LOG" 2>&1\n'
+        "echo \"=== $(date) update start ===\"\n"
+        "sleep 1\n"
+        'TMP="$(mktemp -d)"\n'
+        'trap \'rm -rf "$TMP"\' EXIT\n'
+        f'curl -fsSL --max-time 60 -o "$TMP/get.sh" "{UPDATE_RAW}/get.sh"\n'
+        'bash "$TMP/get.sh"\n'
+        "sleep 1\n"
+        'nohup "$HOME/.local/bin/espanso-snippets" --restart >/dev/null 2>&1 &\n'
+        'echo "=== $(date) update done ==="\n'
+        'rm -f "$0"\n'
+    )
+    script.close()
+    os.chmod(script.name, 0o700)
+    try:
+        subprocess.Popen(
+            ["bash", script.name],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        UPDATE_STARTED = False
+        UPDATE_STARTED_TS = 0.0
+        raise RuntimeError(f"Не удалось запустить обновление: {exc}") from exc
+    return {"started": True, "message": "Обновление запущено", "latest": info.get("latest", "")}
 
 
 def backup_root() -> Path:
@@ -1252,6 +1385,7 @@ class Store:
         self.config_dir = config_dir
         self.lock = threading.Lock()
         self.usage_path = app_data_dir() / "usage.json"
+        self._stats_supported: bool | None = None
 
     def _local_usage(self) -> dict[str, int]:
         try:
@@ -1291,6 +1425,8 @@ class Store:
             version = None
         snippets, errors = collect_snippets(self.config_dir)
         return {
+            "app_version": app_version(),
+            "server_pid": os.getpid(),
             "config_dir": str(self.config_dir),
             "match_dir": str(match_dir(self.config_dir)),
             "espanso_found": bool(which_espanso()),
@@ -1446,18 +1582,28 @@ class Store:
             "espanso_reload_error": str(reload.get("stderr") or "") if not reload.get("ok") else "",
         }
 
+    @staticmethod
+    def _stats_unsupported(output: str) -> bool:
+        low = (output or "").lower()
+        return any(marker in low for marker in STATS_UNSUPPORTED_MARKERS)
+
     def _usage_counts(self) -> dict[str, int]:
         now = time.time()
         if getattr(self, "_usage_ts", 0) and now - self._usage_ts < 30:
             return getattr(self, "_usage_counts_cache", {})
         counts: dict[str, int] = {}
-        try:
-            proc = run_espanso(["stats", "--json", "--period", "all", "--count", "100"])
-            if proc.returncode == 0:
-                for row in parse_stats_output(proc.stdout or proc.stderr or "")["top"]:
-                    counts[row["trigger"]] = row["count"]
-        except Exception:  # noqa: BLE001
-            pass
+        if self._stats_supported is not False:
+            try:
+                proc = run_espanso(["stats", "--json", "--period", "all", "--count", "100"])
+                output = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
+                if self._stats_unsupported(output):
+                    self._stats_supported = False
+                elif proc.returncode == 0:
+                    self._stats_supported = True
+                    for row in parse_stats_output(proc.stdout or proc.stderr or "")["top"]:
+                        counts[row["trigger"]] = row["count"]
+            except Exception:  # noqa: BLE001
+                pass
         self._usage_ts = now
         self._usage_counts_cache = counts
         return counts
@@ -1508,17 +1654,25 @@ class Store:
         enabled = stats_recording_enabled(self.config_dir)
         parsed = {"total": 0, "unique": 0, "top": []}
         error = ""
-        try:
-            proc = run_espanso(["stats", "--json", "--period", period, "--count", str(count)])
-            output = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
-            if proc.returncode != 0 and "No statistics recorded yet" not in output:
-                error = (proc.stderr or proc.stdout or "espanso stats failed").strip()
-            else:
-                parsed = parse_stats_output(proc.stdout or proc.stderr or "")
-        except FileNotFoundError as exc:
-            error = str(exc)
-        except Exception as exc:  # noqa: BLE001
-            error = str(exc)
+        stats_supported = self._stats_supported is not False
+        if stats_supported:
+            try:
+                proc = run_espanso(["stats", "--json", "--period", period, "--count", str(count)])
+                output = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+                if self._stats_unsupported(output):
+                    # Старые версии Espanso не знают подкоманду stats: рейтинг работает
+                    # по раскрытиям через приложение, без ошибки в интерфейсе.
+                    self._stats_supported = False
+                    stats_supported = False
+                elif proc.returncode != 0 and "No statistics recorded yet" not in output:
+                    error = (proc.stderr or proc.stdout or "espanso stats failed").strip().splitlines()[0][:300]
+                else:
+                    self._stats_supported = True
+                    parsed = parse_stats_output(proc.stdout or proc.stderr or "")
+            except FileNotFoundError as exc:
+                error = str(exc)
+            except Exception as exc:  # noqa: BLE001
+                error = str(exc)
         snippets, _errors = collect_snippets(self.config_dir)
         espanso_counts = {row["trigger"]: row["count"] for row in parsed["top"]}
         local_counts = self._local_usage()
@@ -1536,6 +1690,7 @@ class Store:
             "unique": len(merged),
             "top": match_stats_to_snippets(top_items[:count], snippets),
             "error": error,
+            "stats_supported": stats_supported,
         }
 
     def enable_stats(self) -> dict[str, Any]:
@@ -1717,6 +1872,12 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception as exc:  # noqa: BLE001
                 self._error(exc)
             return
+        if parsed.path == "/api/update/check":
+            try:
+                self._json(200, check_for_updates())
+            except Exception as exc:  # noqa: BLE001
+                self._error(exc)
+            return
         if parsed.path == "/api/tags":
             try:
                 assert STORE is not None
@@ -1817,6 +1978,9 @@ class Handler(SimpleHTTPRequestHandler):
                 return
             if parsed.path == "/api/stats/enable":
                 self._json(200, STORE.enable_stats())
+                return
+            if parsed.path == "/api/update":
+                self._json(200, start_update())
                 return
             if parsed.path == "/api/snippet/tags":
                 file_id = str(payload.get("file") or "")

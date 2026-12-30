@@ -88,6 +88,16 @@ button { cursor: pointer; }
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 .topbar-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.update-btn {
+  border: 1px solid var(--accent);
+  background: var(--active);
+  color: var(--accent);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-weight: 600;
+}
+.update-btn:hover { filter: brightness(0.96); }
+.update-btn:disabled { opacity: 0.65; cursor: default; }
 
 .tabs {
   display: flex;

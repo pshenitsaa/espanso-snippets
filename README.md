@@ -109,9 +109,9 @@ The app runs as a single native process with an embedded localhost server. Closi
 
 ## Quick palette & global hotkey
 
-Press `⌥⌘E` (Linux: `Alt+Super+E` / `Alt+Meta+E`) to open a compact Raycast-like palette over any application:
+Press `⌥⌘E` (Linux: `Alt+Shift+E`, without `Super`) to open a compact Raycast-like palette over any application:
 
-- Search by trigger, text, or tag; frequently used snippets appear first. Popularity combines `espanso stats` with copies made through the app itself (stored in `~/Library/Application Support/Espanso Snippets/usage.json`), so the ranking works even if Espanso stats are empty.
+- Search by trigger, text, or tag; frequently used snippets appear first. Popularity combines `espanso stats` (when supported by the installed Espanso version) with copies made through the app itself (stored in `~/Library/Application Support/Espanso Snippets/usage.json` on macOS / `~/.local/state/espanso-snippets/usage.json` on Linux), so the ranking works even on older Espanso builds without the `stats` subcommand.
 - `↑/↓` to select, `Enter` to copy the full snippet to the clipboard and close the palette, `⌘Enter` (`Ctrl+Enter` on Linux) to open it in the editor, `Esc` or click outside to dismiss.
 
 On macOS the shortcut is registered by the app via Carbon (no Accessibility permission needed). On Linux `install.sh` binds the key to `espanso-snippets --quick`.
@@ -123,7 +123,11 @@ On macOS the shortcut is registered by the app via Carbon (no Accessibility perm
 
 `./uninstall.sh` removes the hotkey bindings.
 
-Launch diagnostics are written to `~/Library/Application Support/Espanso Snippets/app/server.log` (including which global hotkey was claimed and every hotkey press).
+## Updating from inside the app
+
+When a newer version is published on GitHub, an **«Обновить»** button appears in the app's top bar. Clicking it downloads the latest installer and restarts the app automatically — no terminal command, `sudo`, or `git` required. Update progress is logged to `~/Library/Application Support/Espanso Snippets/update.log` on macOS and `~/.local/state/espanso-snippets/update.log` on Linux.
+
+Launch diagnostics are written to `~/Library/Application Support/Espanso Snippets/app/server.log` on macOS and `~/.local/share/espanso-snippets/server.log` on Linux (including which global hotkey was claimed and every hotkey press).
 
 ## What gets installed
 

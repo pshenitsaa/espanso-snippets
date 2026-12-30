@@ -170,4 +170,11 @@ window.addEventListener("blur", () => {
   if (Date.now() - (state.openedAt || 0) > 400) hide();
 });
 
+if (/Linux/i.test(navigator.platform || navigator.userAgent || "")) {
+  const kbd = document.querySelector(".input-row .kbd");
+  if (kbd) kbd.textContent = "Alt+Shift+E";
+  const editKbd = [...document.querySelectorAll(".footer kbd")].find((el) => el.textContent.includes("⌘"));
+  if (editKbd) editKbd.textContent = "Ctrl+↵";
+}
+
 window.quickOpen();
