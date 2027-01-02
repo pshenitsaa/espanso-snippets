@@ -1,14 +1,19 @@
 # espanso-snippets
 
-Нативный редактор сниппетов Espanso для macOS и Linux (без `sudo`, `git` и токенов).
+Редактор сниппетов для MacOS и Linux на основе [`espanso`](https://github.com/espanso/espanso) и [`pywebview`](https://github.com/r0x0r/pywebview).
 
 ## Установка / обновление
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/pshenitsaa/espanso-snippets/main/get.sh | bash && ~/.local/bin/espanso-snippets --restart
 ```
+Обновление также доступно кнопкой **«Обновить»** в приложении.
 
-Нужны Espanso, `python3` (3.9+), `curl` и доступ к GitHub. Обновление также доступно кнопкой **«Обновить»** в приложении.
+## Необходимые зависимости
+ 
+- `espanso` 
+- `python3` (3.9+) 
+- `curl`
 
 ## Хоткеи
 
@@ -22,8 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/pshenitsaa/espanso-snippets/main/ge
 
 ## Функции
 
-- Поиск, добавление, редактирование и удаление сниппетов Espanso (включая пакеты и симлинки), с сохранением комментариев YAML и бэкапом перед записью.
-- Популярные сниппеты по статистике Espanso и копированиям из приложения.
-- Вкладка **«Команды»**: `bash`, `sql`, `php`, `python`, `node` — только копирование в буфер, без выполнения.
-- Автоперезапуск Espanso после изменений (`ESPANSO_SNIPPETS_NO_AUTO_RESTART=1` — отключить).
-- Русский интерфейс, нативное окно (`pywebview`), данные и настройки только в домашней папке.
+- Поиск, добавление, редактирование и удаление сниппетов `espanso`
+- Популярные сниппеты по статистике `espanso` и копированиям из приложения
+- Вкладка **«Команды»**: `bash`, `sql`, `php`, `python`, `node` — копирование в буфер, без выполнения
+- Автоперезапуск `espanso` после изменений
